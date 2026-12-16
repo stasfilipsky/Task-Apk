@@ -1,0 +1,144 @@
+package com.tasktracker.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SubtaskItem(
+    val id: String,
+    val taskId: String,
+    val text: String,
+    val done: Boolean
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("task_id", taskId)
+        put("text", text)
+        put("done", done)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject) = SubtaskItem(
+            id = obj.optString("id"),
+            taskId = obj.optString("task_id"),
+            text = obj.optString("text"),
+            done = obj.optBoolean("done", false)
+        )
+    }
+}
+
+data class LinkItem(
+    val label: String,
+    val url: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("label", label)
+        put("url", url)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject) = LinkItem(
+            label = obj.optString("label"),
+            url = obj.optString("url")
+        )
+    }
+}
+
+data class ImageItem(
+    val name: String,
+    val url: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("url", url)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject) = ImageItem(
+            name = obj.optString("name"),
+            url = obj.optString("url")
+        )
+    }
+}
+
+data class LogItem(
+    val id: String,
+    val taskId: String,
+    val timestamp: String,
+    val author: String,
+    val note: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("task_id", taskId)
+        put("timestamp", timestamp)
+        put("author", author)
+        put("note", note)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject) = LogItem(
+            id = obj.optString("id"),
+            taskId = obj.optString("task_id"),
+            timestamp = obj.optString("timestamp"),
+            author = obj.optString("author"),
+            note = obj.optString("note")
+        )
+    }
+}
+
+data class TaskItem(
+    val id: String,
+    val title: String,
+    val project: String,
+    val status: String,
+    val priority: String,
+    val due: String,
+    val description: String,
+    val links: List<LinkItem> = emptyList(),
+    val images: List<ImageItem> = emptyList(),
+    val subtasks: List<SubtaskItem> = emptyList(),
+    val logs: List<LogItem> = emptyList()
+) {
+    fun progressPercent(): Int {
+        if (subtasks.isEmpty()) return if (status == "Готово") 100 else 0
+        val done = subtasks.count { it.done }
+        return ((done.toFloat() / subtasks.size) * 100).toInt()
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("project", project)
+        put("status", status)
+        put("priority", priority)
+        put("due", due)
+        put("description", description)
+        put("links", JSONArray(links.map { it.toJson() }))
+        put("images", JSONArray(images.map { it.toJson() }))
+        put("subtasks", JSONArray(subtasks.map { it.toJson() }))
+        put("logs", JSONArray(logs.map { it.toJson() }))
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): TaskItem {
+            val linksArr = obj.optJSONArray("links") ?: JSONArray()
+            val imagesArr = obj.optJSONArray("images") ?: JSONArray()
+            val subsArr = obj.optJSONArray("subtasks") ?: JSONArray()
+            val logsArr = obj.optJSONArray("logs") ?: JSONArray()
+
+            return TaskItem(
+                id = obj.optString("id"),
+                title = obj.optString("title"),
+                project = obj.optString("project", "Загальне"),
+                status = obj.optString("status", "До виконання"),
+                priority = obj.optString("priority", "Середній"),
+                due = obj.optString("due"),
+                description = obj.optString("description"),
+                links = (0 until linksArr.length()).map { LinkItem.fromJson(linksArr.getJSONObject(it)) },
+                images = (0 until imagesArr.length()).map { ImageItem.fromJson(imagesArr.getJSONObject(it)) },
+                subtasks = (0 until subsArr.length()).map { SubtaskItem.fromJson(subsArr.getJSONObject(it)) },
+                logs = (0 until logsArr.length()).map { LogItem.fromJson(logsArr.getJSONObject(it)) }
+            )
+        }
+    }
+}

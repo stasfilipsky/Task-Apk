@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Трекер задач</string>
+    <string name="widget_description">Показує загальний прогрес та активні робочі задачі</string>
+</resources>
