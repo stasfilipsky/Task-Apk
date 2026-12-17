@@ -1,4 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Трекер задач</string>
-    <string name="widget_description">Показує загальний прогрес та активні робочі задачі</string>
+    <string name="app_name">KaizenDO</string>
+    <string name="widget_list_name">KaizenDO — Список 4×2</string>
+    <string name="widget_progress_name">KaizenDO — Прогрес 2×2</string>
+    <string name="widget_checklist_name">KaizenDO — Чекліст 4×2</string>
 </resources>

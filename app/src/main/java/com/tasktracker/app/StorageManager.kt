@@ -19,6 +19,22 @@ class StorageManager(context: Context) {
         get() = prefs.getBoolean("auto_complete", true)
         set(value) = prefs.edit().putBoolean("auto_complete", value).apply()
 
+    var darkMode: Boolean
+        get() = prefs.getBoolean("dark_mode", true)
+        set(value) = prefs.edit().putBoolean("dark_mode", value).apply()
+
+    var lang: String
+        get() = prefs.getString("app_lang", "uk") ?: "uk"
+        set(value) = prefs.edit().putString("app_lang", value).apply()
+
+    var groupBy: Boolean
+        get() = prefs.getBoolean("group_by", true)
+        set(value) = prefs.edit().putBoolean("group_by", value).apply()
+
+    var widgetFocusIndex: Int
+        get() = prefs.getInt("widget_focus_idx", 0)
+        set(value) = prefs.edit().putInt("widget_focus_idx", value).apply()
+
     fun saveTasks(tasks: List<TaskItem>) {
         val arr = JSONArray(tasks.map { it.toJson() })
         prefs.edit().putString("cached_tasks", arr.toString()).apply()

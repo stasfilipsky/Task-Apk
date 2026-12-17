@@ -2,205 +2,257 @@ package com.tasktracker.app
 
 import android.app.Application
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-class TaskViewModel(app: Application) : AndroidViewModel(app) {
-    private val storage = StorageManager(app)
+class TaskViewModel(application: Application) : AndroidViewModel(application) {
+    val storage = StorageManager(application)
+    private val appCtx: Context = application.applicationContext
 
-    private val _tasks = MutableStateFlow<List<TaskItem>>(storage.loadTasks())
-    val tasks: StateFlow<List<TaskItem>> = _tasks
+    private val _tasks = MutableStateFlow(storage.loadTasks())
+    val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
 
-    private val _syncing = MutableStateFlow(false)
-    val syncing: StateFlow<Boolean> = _syncing
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    private val _message = MutableStateFlow<String?>(null)
-    val message: StateFlow<String?> = _message
+    private val _isOffline = MutableStateFlow(false)
+    val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
 
-    val apiUrl: String get() = storage.apiUrl
-    val token: String get() = storage.token
-    val autoComplete: Boolean get() = storage.autoComplete
+    private val _darkMode = MutableStateFlow(storage.darkMode)
+    val darkMode: StateFlow<Boolean> = _darkMode.asStateFlow()
+
+    private val _lang = MutableStateFlow(storage.lang)
+    val lang: StateFlow<String> = _lang.asStateFlow()
+
+    private val _groupBy = MutableStateFlow(storage.groupBy)
+    val groupBy: StateFlow<Boolean> = _groupBy.asStateFlow()
+
+    private val _openTaskId = MutableStateFlow<String?>(null)
+    val openTaskId: StateFlow<String?> = _openTaskId.asStateFlow()
+
+    private val _toast = MutableStateFlow<Pair<Long, String>?>(null)
+    val toast: StateFlow<Pair<Long, String>?> = _toast.asStateFlow()
 
     init {
+        ReminderManager.reconcileAll(appCtx, _tasks.value)
         if (storage.apiUrl.isNotBlank() && storage.token.isNotBlank()) {
             sync()
         }
     }
 
-    fun clearMessage() { _message.value = null }
+    private fun s(): KaizenStrings = KaizenStrings(_lang.value)
 
-    fun saveSettings(url: String, tok: String, auto: Boolean) {
+    fun showToast(msg: String) {
+        _toast.value = System.currentTimeMillis() to msg
+    }
+
+    fun clearToast() {
+        _toast.value = null
+    }
+
+    fun openTask(taskId: String?) {
+        _openTaskId.value = taskId
+    }
+
+    fun setDarkMode(dark: Boolean) {
+        storage.darkMode = dark
+        _darkMode.value = dark
+    }
+
+    fun setLang(newLang: String) {
+        storage.lang = newLang
+        _lang.value = newLang
+    }
+
+    fun toggleGroupBy() {
+        val next = !_groupBy.value
+        storage.groupBy = next
+        _groupBy.value = next
+    }
+
+    fun saveSettings(url: String, token: String, dark: Boolean, newLang: String) {
         storage.apiUrl = url
-        storage.token = tok
-        storage.autoComplete = auto
+        storage.token = token
+        setDarkMode(dark)
+        setLang(newLang)
+        showToast(s().savedToast)
         sync()
     }
 
-    private fun isOnline(): Boolean {
-        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    private fun commitLocal(list: List<TaskItem>) {
+        _tasks.value = list
+        storage.saveTasks(list)
+        ReminderManager.reconcileAll(appCtx, list)
+        WidgetUpdater.refreshAll(appCtx)
     }
 
     fun sync() {
         val url = storage.apiUrl
-        val tok = storage.token
-        if (url.isBlank() || tok.isBlank()) {
-            _message.value = "Налаштуй URL та токен у налаштуваннях"
+        val token = storage.token
+        if (url.isBlank() || token.isBlank()) {
+            _isOffline.value = true
             return
         }
-        if (!isOnline()) {
-            _message.value = "Офлайн: показані кешовані дані"
-            return
-        }
-
         viewModelScope.launch {
-            _syncing.value = true
+            _isSyncing.value = true
             try {
-                // Flush pending offline mutations first
+                // Flush pending offline mutations
                 val queue = storage.loadQueue()
-                if (queue.isNotEmpty()) {
-                    for (item in queue) {
-                        ApiClient.post(url, tok, item.getString("action"), item.getJSONObject("payload"))
+                for (q in queue) {
+                    val act = q.optString("action")
+                    val pl = q.optJSONObject("payload") ?: JSONObject()
+                    if (act.isNotBlank()) {
+                        ApiClient.post(url, token, act, pl)
                     }
-                    storage.clearQueue()
                 }
+                if (queue.isNotEmpty()) storage.clearQueue()
 
-                val res = ApiClient.post(url, tok, "getAll")
-                val arr = res.getJSONObject("data").getJSONArray("tasks")
-                val list = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
-                _tasks.value = list
-                storage.saveTasks(list)
-                TaskWidgetProvider.refreshAll(getApplication())
-                _message.value = "Синхронізовано"
-            } catch (e: Exception) {
-                _message.value = "Помилка: ${e.message}"
+                val res = ApiClient.post(url, token, "list")
+                val arr = res.optJSONArray("tasks")
+                if (arr != null) {
+                    val loaded = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
+                    commitLocal(loaded)
+                }
+                _isOffline.value = false
+                showToast(s().syncDone)
+            } catch (_: Exception) {
+                _isOffline.value = true
+                showToast(s().offline)
             } finally {
-                _syncing.value = false
+                _isSyncing.value = false
             }
         }
     }
 
-    private fun sendOrQueue(action: String, payload: JSONObject) {
-        storage.saveTasks(_tasks.value)
-        TaskWidgetProvider.refreshAll(getApplication())
+    private fun pushOrQueue(action: String, payload: JSONObject) {
         val url = storage.apiUrl
-        val tok = storage.token
-        if (url.isBlank() || tok.isBlank()) return
-
-        if (!isOnline()) {
+        val token = storage.token
+        if (url.isBlank() || token.isBlank()) {
             storage.enqueueMutation(action, payload)
-            _message.value = "Збережено офлайн (синхронізується пізніше)"
             return
         }
-
         viewModelScope.launch {
             try {
-                ApiClient.post(url, tok, action, payload)
-            } catch (e: Exception) {
+                ApiClient.post(url, token, action, payload)
+                _isOffline.value = false
+            } catch (_: Exception) {
                 storage.enqueueMutation(action, payload)
-                _message.value = "Додано в чергу синхронізації"
+                _isOffline.value = true
             }
         }
     }
 
-    fun createTask(title: String, project: String, priority: String, due: String, desc: String) {
-        val task = TaskItem(
-            id = "t_${System.currentTimeMillis()}",
-            title = title,
-            project = project.ifBlank { "Робота" },
+    fun createTask(title: String, project: String, group: String, priority: String, due: String) {
+        val id = "t_${System.currentTimeMillis()}"
+        val item = TaskItem(
+            id = id,
+            title = title.trim(),
+            project = project.trim().ifEmpty { "Робота" },
+            group = group.trim(),
             status = "До виконання",
             priority = priority,
-            due = due,
-            description = desc
+            due = due.trim(),
+            remindAt = "",
+            description = ""
         )
-        _tasks.value = listOf(task) + _tasks.value
-        sendOrQueue("saveTask", JSONObject().put("task", task.toJson()))
+        commitLocal(listOf(item) + _tasks.value)
+        pushOrQueue("save_task", JSONObject().apply { put("task", item.toJson()) })
+        showToast(if (_isOffline.value) s().offlineSaved else s().createdToast)
     }
 
-    fun updateTask(updated: TaskItem) {
-        _tasks.value = _tasks.value.map { if (it.id == updated.id) updated else it }
-        sendOrQueue("saveTask", JSONObject().put("task", updated.toJson()))
+    fun updateTask(updated: TaskItem, closeAfter: Boolean = false) {
+        val next = _tasks.value.map { if (it.id == updated.id) updated else it }
+        commitLocal(next)
+        pushOrQueue("save_task", JSONObject().apply { put("task", updated.toJson()) })
+        if (closeAfter) {
+            _openTaskId.value = null
+            showToast(if (_isOffline.value) s().offlineSaved else s().savedToast)
+        }
     }
 
     fun deleteTask(taskId: String) {
-        _tasks.value = _tasks.value.filterNot { it.id == taskId }
-        sendOrQueue("deleteTask", JSONObject().put("taskId", taskId))
+        ReminderManager.cancel(appCtx, taskId)
+        val next = _tasks.value.filterNot { it.id == taskId }
+        commitLocal(next)
+        pushOrQueue("delete_task", JSONObject().apply { put("id", taskId) })
+        if (_openTaskId.value == taskId) _openTaskId.value = null
+        showToast(s().deletedToast)
     }
 
     fun toggleSubtask(taskId: String, subId: String) {
-        _tasks.value = _tasks.value.map { task ->
-            if (task.id != taskId) task
-            else {
-                val newSubs = task.subtasks.map { s -> if (s.id == subId) s.copy(done = !s.done) else s }
-                val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
-                val newStatus = if (storage.autoComplete && allDone) "Готово" else task.status
-                task.copy(subtasks = newSubs, status = newStatus)
-            }
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val newSubs = current.subtasks.map {
+            if (it.id == subId) it.copy(done = !it.done) else it
         }
-        val toggled = _tasks.value.find { it.id == taskId }?.subtasks?.find { it.id == subId }
-        if (toggled != null) {
-            val payload = JSONObject()
-                .put("subtaskId", subId)
-                .put("done", toggled.done)
-                .put("autoComplete", storage.autoComplete)
-            sendOrQueue("toggleSubtask", payload)
-        }
+        val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
+        val newStatus = if (allDone && storage.autoComplete) "Готово" else current.status
+        val updated = current.copy(subtasks = newSubs, status = newStatus)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("save_task", JSONObject().apply { put("task", updated.toJson()) })
     }
 
     fun addSubtask(taskId: String, text: String) {
-        val sub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, text, false)
-        _tasks.value = _tasks.value.map { if (it.id == taskId) it.copy(subtasks = it.subtasks + sub) else it }
-        sendOrQueue("saveSubtask", JSONObject().put("subtask", sub.toJson()))
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val newSub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, clean, false)
+        val updated = current.copy(subtasks = current.subtasks + newSub)
+        updateTask(updated)
+    }
+
+    fun deleteSubtask(taskId: String, subId: String) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val updated = current.copy(subtasks = current.subtasks.filterNot { it.id == subId })
+        updateTask(updated)
     }
 
     fun addLog(taskId: String, note: String) {
-        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-        val log = LogItem("l_${System.currentTimeMillis()}", taskId, ts, "Я (Android)", note)
-        _tasks.value = _tasks.value.map { if (it.id == taskId) it.copy(logs = it.logs + log) else it }
-        sendOrQueue("addLog", JSONObject().put("log", log.toJson()))
+        val clean = note.trim()
+        if (clean.isEmpty()) return
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val ts = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+        val author = if (s().isEn) "You" else "Ти"
+        val log = LogItem("l_${System.currentTimeMillis()}", taskId, ts, author, clean)
+        val updated = current.copy(logs = listOf(log) + current.logs)
+        updateTask(updated)
     }
 
     fun uploadImage(taskId: String, uri: Uri) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
         val url = storage.apiUrl
-        val tok = storage.token
-        if (url.isBlank() || tok.isBlank() || !isOnline()) {
-            _message.value = "Для завантаження фото потрібен інтернет і налаштований API"
+        val token = storage.token
+        if (url.isBlank() || token.isBlank()) {
+            showToast(s().offline)
             return
         }
         viewModelScope.launch {
-            _syncing.value = true
             try {
-                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Exception("Не вдалося прочитати файл")
+                val bytes = appCtx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val res = ApiClient.post(url, tok, "uploadImage", JSONObject().apply {
-                    put("fileName", "android_${System.currentTimeMillis()}.jpg")
+                val name = "kaizendo_${System.currentTimeMillis()}.jpg"
+                val res = ApiClient.post(url, token, "upload_image", JSONObject().apply {
+                    put("name", name)
                     put("mimeType", "image/jpeg")
-                    put("base64Data", b64)
+                    put("data", b64)
                 })
-                val img = ImageItem.fromJson(res.getJSONObject("image"))
-                val task = _tasks.value.find { it.id == taskId }
-                if (task != null) {
-                    val updated = task.copy(images = task.images + img)
+                val imgUrl = res.optString("url", "")
+                if (imgUrl.isNotBlank()) {
+                    val updated = current.copy(images = current.images + ImageItem(name, imgUrl))
                     updateTask(updated)
-                    _message.value = "Фото завантажено на Google Диск"
+                    showToast(s().savedToast)
                 }
-            } catch (e: Exception) {
-                _message.value = "Помилка фото: ${e.message}"
-            } finally {
-                _syncing.value = false
+            } catch (_: Exception) {
+                showToast(s().offline)
             }
         }
     }

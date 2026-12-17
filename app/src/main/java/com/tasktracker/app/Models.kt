@@ -90,9 +90,11 @@ data class TaskItem(
     val id: String,
     val title: String,
     val project: String,
+    val group: String = "",
     val status: String,
     val priority: String,
     val due: String,
+    val remindAt: String = "",
     val description: String,
     val links: List<LinkItem> = emptyList(),
     val images: List<ImageItem> = emptyList(),
@@ -105,13 +107,18 @@ data class TaskItem(
         return ((done.toFloat() / subtasks.size) * 100).toInt()
     }
 
+    fun displayGroup(noGroupLabel: String = "Без групи"): String =
+        group.trim().ifEmpty { noGroupLabel }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("title", title)
         put("project", project)
+        put("group", group)
         put("status", status)
         put("priority", priority)
         put("due", due)
+        put("remind_at", remindAt)
         put("description", description)
         put("links", JSONArray(links.map { it.toJson() }))
         put("images", JSONArray(images.map { it.toJson() }))
@@ -125,14 +132,17 @@ data class TaskItem(
             val imagesArr = obj.optJSONArray("images") ?: JSONArray()
             val subsArr = obj.optJSONArray("subtasks") ?: JSONArray()
             val logsArr = obj.optJSONArray("logs") ?: JSONArray()
+            val rem = obj.optString("remind_at", "").ifEmpty { obj.optString("remindAt", "") }
 
             return TaskItem(
                 id = obj.optString("id"),
                 title = obj.optString("title"),
-                project = obj.optString("project", "Загальне"),
+                project = obj.optString("project", "Робота"),
+                group = obj.optString("group", ""),
                 status = obj.optString("status", "До виконання"),
                 priority = obj.optString("priority", "Середній"),
                 due = obj.optString("due"),
+                remindAt = rem,
                 description = obj.optString("description"),
                 links = (0 until linksArr.length()).map { LinkItem.fromJson(linksArr.getJSONObject(it)) },
                 images = (0 until imagesArr.length()).map { ImageItem.fromJson(imagesArr.getJSONObject(it)) },
