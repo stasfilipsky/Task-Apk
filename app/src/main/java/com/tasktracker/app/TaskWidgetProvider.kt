@@ -38,12 +38,12 @@ class TaskWidgetProvider : AppWidgetProvider() {
                 "Активних задач немає"
             } else {
                 active.take(4).joinToString("\n") { t ->
-                    "• \${t.title} (\${t.progressPercent()}%)"
+                    "• ${t.title} (${t.progressPercent()}%)"
                 }
             }
 
             val views = RemoteViews(context.packageName, R.layout.widget_tasks).apply {
-                setTextViewText(R.id.widget_progress, "\$pct%")
+                setTextViewText(R.id.widget_progress, "$pct%")
                 setTextViewText(R.id.widget_list, summary)
                 val intent = Intent(context, MainActivity::class.java)
                 val pending = PendingIntent.getActivity(

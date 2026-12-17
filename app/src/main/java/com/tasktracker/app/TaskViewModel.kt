@@ -85,7 +85,7 @@ class TaskViewModel(app: Application) : AndroidViewModel(app) {
                 TaskWidgetProvider.refreshAll(getApplication())
                 _message.value = "Синхронізовано"
             } catch (e: Exception) {
-                _message.value = "Помилка: \${e.message}"
+                _message.value = "Помилка: ${e.message}"
             } finally {
                 _syncing.value = false
             }
@@ -117,7 +117,7 @@ class TaskViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createTask(title: String, project: String, priority: String, due: String, desc: String) {
         val task = TaskItem(
-            id = "t_\${System.currentTimeMillis()}",
+            id = "t_${System.currentTimeMillis()}",
             title = title,
             project = project.ifBlank { "Робота" },
             status = "До виконання",
@@ -160,14 +160,14 @@ class TaskViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addSubtask(taskId: String, text: String) {
-        val sub = SubtaskItem("s_\${System.currentTimeMillis()}", taskId, text, false)
+        val sub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, text, false)
         _tasks.value = _tasks.value.map { if (it.id == taskId) it.copy(subtasks = it.subtasks + sub) else it }
         sendOrQueue("saveSubtask", JSONObject().put("subtask", sub.toJson()))
     }
 
     fun addLog(taskId: String, note: String) {
         val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-        val log = LogItem("l_\${System.currentTimeMillis()}", taskId, ts, "Я (Android)", note)
+        val log = LogItem("l_${System.currentTimeMillis()}", taskId, ts, "Я (Android)", note)
         _tasks.value = _tasks.value.map { if (it.id == taskId) it.copy(logs = it.logs + log) else it }
         sendOrQueue("addLog", JSONObject().put("log", log.toJson()))
     }
@@ -186,7 +186,7 @@ class TaskViewModel(app: Application) : AndroidViewModel(app) {
                     ?: throw Exception("Не вдалося прочитати файл")
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val res = ApiClient.post(url, tok, "uploadImage", JSONObject().apply {
-                    put("fileName", "android_\${System.currentTimeMillis()}.jpg")
+                    put("fileName", "android_${System.currentTimeMillis()}.jpg")
                     put("mimeType", "image/jpeg")
                     put("base64Data", b64)
                 })
@@ -198,7 +198,7 @@ class TaskViewModel(app: Application) : AndroidViewModel(app) {
                     _message.value = "Фото завантажено на Google Диск"
                 }
             } catch (e: Exception) {
-                _message.value = "Помилка фото: \${e.message}"
+                _message.value = "Помилка фото: ${e.message}"
             } finally {
                 _syncing.value = false
             }
