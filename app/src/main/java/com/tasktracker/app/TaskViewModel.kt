@@ -117,17 +117,18 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (queue.isNotEmpty()) storage.clearQueue()
 
-                val res = ApiClient.post(url, token, "list")
-                val arr = res.optJSONArray("tasks")
+                val res = ApiClient.post(url, token, "getAll")
+                val dataObj = res.optJSONObject("data")
+                val arr = dataObj?.optJSONArray("tasks") ?: res.optJSONArray("tasks")
                 if (arr != null) {
                     val loaded = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
                     commitLocal(loaded)
                 }
                 _isOffline.value = false
                 showToast(s().syncDone)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _isOffline.value = true
-                showToast(s().offline)
+                showToast(e.message?.take(60)?.ifBlank { s().offline } ?: s().offline)
             } finally {
                 _isSyncing.value = false
             }
@@ -166,14 +167,14 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             description = ""
         )
         commitLocal(listOf(item) + _tasks.value)
-        pushOrQueue("save_task", JSONObject().apply { put("task", item.toJson()) })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", item.toJson()) })
         showToast(if (_isOffline.value) s().offlineSaved else s().createdToast)
     }
 
     fun updateTask(updated: TaskItem, closeAfter: Boolean = false) {
         val next = _tasks.value.map { if (it.id == updated.id) updated else it }
         commitLocal(next)
-        pushOrQueue("save_task", JSONObject().apply { put("task", updated.toJson()) })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
         if (closeAfter) {
             _openTaskId.value = null
             showToast(if (_isOffline.value) s().offlineSaved else s().savedToast)
@@ -184,7 +185,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         ReminderManager.cancel(appCtx, taskId)
         val next = _tasks.value.filterNot { it.id == taskId }
         commitLocal(next)
-        pushOrQueue("delete_task", JSONObject().apply { put("id", taskId) })
+        pushOrQueue("deleteTask", JSONObject().apply { put("taskId", taskId) })
         if (_openTaskId.value == taskId) _openTaskId.value = null
         showToast(s().deletedToast)
     }
@@ -197,8 +198,15 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
         val newStatus = if (allDone && storage.autoComplete) "Готово" else current.status
         val updated = current.copy(subtasks = newSubs, status = newStatus)
+        val toggledSub = newSubs.find { it.id == subId }
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
-        pushOrQueue("save_task", JSONObject().apply { put("task", updated.toJson()) })
+        if (toggledSub != null) {
+            pushOrQueue("toggleSubtask", JSONObject().apply {
+                put("subtaskId", subId)
+                put("done", toggledSub.done)
+                put("autoComplete", storage.autoComplete)
+            })
+        }
     }
 
     fun addSubtask(taskId: String, text: String) {
@@ -207,13 +215,15 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val current = _tasks.value.find { it.id == taskId } ?: return
         val newSub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, clean, false)
         val updated = current.copy(subtasks = current.subtasks + newSub)
-        updateTask(updated)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveSubtask", JSONObject().apply { put("subtask", newSub.toJson()) })
     }
 
     fun deleteSubtask(taskId: String, subId: String) {
         val current = _tasks.value.find { it.id == taskId } ?: return
         val updated = current.copy(subtasks = current.subtasks.filterNot { it.id == subId })
-        updateTask(updated)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("deleteSubtask", JSONObject().apply { put("subtaskId", subId) })
     }
 
     fun addLog(taskId: String, note: String) {
@@ -224,7 +234,8 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val author = if (s().isEn) "You" else "Ти"
         val log = LogItem("l_${System.currentTimeMillis()}", taskId, ts, author, clean)
         val updated = current.copy(logs = listOf(log) + current.logs)
-        updateTask(updated)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("addLog", JSONObject().apply { put("log", log.toJson()) })
     }
 
     fun uploadImage(taskId: String, uri: Uri) {
@@ -240,12 +251,13 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
                 val bytes = appCtx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val name = "kaizendo_${System.currentTimeMillis()}.jpg"
-                val res = ApiClient.post(url, token, "upload_image", JSONObject().apply {
-                    put("name", name)
+                val res = ApiClient.post(url, token, "uploadImage", JSONObject().apply {
+                    put("fileName", name)
                     put("mimeType", "image/jpeg")
-                    put("data", b64)
+                    put("base64Data", b64)
                 })
-                val imgUrl = res.optString("url", "")
+                val imgObj = res.optJSONObject("image")
+                val imgUrl = imgObj?.optString("url", "")?.ifBlank { res.optString("url", "") } ?: res.optString("url", "")
                 if (imgUrl.isNotBlank()) {
                     val updated = current.copy(images = current.images + ImageItem(name, imgUrl))
                     updateTask(updated)
