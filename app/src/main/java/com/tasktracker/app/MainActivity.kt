@@ -8,6 +8,25 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.*
@@ -133,6 +152,7 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     val statsOpen by vm.statsOpen.collectAsState()
     val toast by vm.toast.collectAsState()
     val undoAction by vm.undoAction.collectAsState()
+    val celebrateEvent by vm.celebrateEvent.collectAsState()
 
     val pal = kaizenPalette(darkMode)
     val s = KaizenStrings(lang)
@@ -168,6 +188,29 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         if (undoAction != null) {
             delay(5000)
             vm.clearUndo()
+        }
+    }
+
+    LaunchedEffect(celebrateEvent) {
+        if (celebrateEvent != null) {
+            delay(1350)
+            vm.clearCelebrate()
+        }
+    }
+
+    // Proper Android system Back button / gesture handling
+    BackHandler(
+        enabled = showNewDialog || showSettingsDialog || deleteConfirmTask != null ||
+            completeConfirmTask != null || statsOpen || openTaskId != null || filter == "archive"
+    ) {
+        when {
+            completeConfirmTask != null -> completeConfirmTask = null
+            deleteConfirmTask != null -> deleteConfirmTask = null
+            showSettingsDialog -> showSettingsDialog = false
+            showNewDialog -> { showNewDialog = false; newTaskPrefillGroup = null }
+            statsOpen -> vm.openStats(false)
+            openTaskId != null -> vm.openTask(null)
+            filter == "archive" -> vm.setFilter(vm.storage.lastFilter)
         }
     }
 
@@ -235,6 +278,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         onDeleteAsk = { deleteConfirmTask = openTask },
                         onToggleSub = { subId -> vm.toggleSubtask(openTask.id, subId) },
                         onAddSub = { txt -> vm.addSubtask(openTask.id, txt) },
+                        onEditSub = { subId, txt -> vm.editSubtask(openTask.id, subId, txt) },
+                        onMoveSub = { subId, delta -> vm.moveSubtask(openTask.id, subId, delta) },
                         onDeleteSub = { subId -> vm.deleteSubtask(openTask.id, subId) },
                         onAddLog = { note -> vm.addLog(openTask.id, note) },
                         onUploadImage = { uri -> vm.uploadImage(openTask.id, uri) },
@@ -272,6 +317,19 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                             } else {
                                 vm.moveTaskToStatus(t.id, "Готово", showUndo = true)
                             }
+                        },
+                        onDropToStatus = { taskId, targetStatus ->
+                            val t = tasks.find { it.id == taskId }
+                            if (t != null) {
+                                if (targetStatus == "Готово" && t.subtasks.isEmpty() && t.status != "Готово") {
+                                    completeConfirmTask = t
+                                } else {
+                                    vm.moveTaskToStatus(taskId, targetStatus, showUndo = true)
+                                }
+                            }
+                        },
+                        onDropToGroup = { taskId, targetGroup ->
+                            vm.moveTaskToGroup(taskId, targetGroup)
                         }
                     )
                 }
@@ -389,6 +447,11 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                     completeConfirmTask = null
                 }
             )
+        }
+
+        // Confetti / Salute Celebration Overlay
+        celebrateEvent?.let { seed ->
+            ConfettiOverlay(seed = seed)
         }
 
         // Clean Animated Splash Screen Overlay
@@ -526,7 +589,9 @@ private fun MainTasksScreen(
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
     onToggleSub: (String, String) -> Unit,
-    onQuickToggleDone: (TaskItem) -> Unit
+    onQuickToggleDone: (TaskItem) -> Unit,
+    onDropToStatus: (String, String) -> Unit,
+    onDropToGroup: (String, String) -> Unit
 ) {
     val tabOrder = remember { listOf("all", "planned", "in_progress", "done") }
     val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
@@ -534,6 +599,23 @@ private fun MainTasksScreen(
     val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
     val scope = rememberCoroutineScope()
+
+    // Native long-press drag-and-drop state
+    var draggedTask by remember { mutableStateOf<TaskItem?>(null) }
+    var dragPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    val statusDropBounds = remember { mutableStateMapOf<String, Rect>() }
+    val groupDropBounds = remember { mutableStateMapOf<String, Rect>() }
+    val hoveredStatus = remember(draggedTask, dragPosInRoot) {
+        if (draggedTask == null) null
+        else statusDropBounds.entries.firstOrNull { it.value.inflate(18f).contains(dragPosInRoot) }?.key
+    }
+    val hoveredGroup = remember(draggedTask, dragPosInRoot, hoveredStatus) {
+        if (draggedTask == null || hoveredStatus != null) null
+        else groupDropBounds.entries.firstOrNull { it.value.contains(dragPosInRoot) }?.key
+    }
+    val statusIdToLabel = remember {
+        mapOf("planned" to "В планах", "in_progress" to "В роботі", "done" to "Готово", "archive" to "Архів")
+    }
 
     val isArchive = filter == "archive"
     val initialPage = remember { tabOrder.indexOf(filter).coerceAtLeast(0) }
@@ -623,8 +705,20 @@ private fun MainTasksScreen(
                                 else onFilterChange("archive")
                             },
                             modifier = Modifier
+                                .onGloballyPositioned { coords -> statusDropBounds["archive"] = coords.boundsInRoot() }
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isArchive) pal.indigo.copy(alpha = 0.2f) else Color.Transparent)
+                                .background(
+                                    when {
+                                        hoveredStatus == "archive" -> pal.indigo.copy(alpha = 0.38f)
+                                        isArchive -> pal.indigo.copy(alpha = 0.2f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .border(
+                                    width = if (hoveredStatus == "archive") 1.5.dp else 0.dp,
+                                    color = if (hoveredStatus == "archive") pal.indigoLight else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                         ) {
                             Icon(
                                 Icons.Rounded.Archive,
@@ -755,11 +849,27 @@ private fun MainTasksScreen(
                     Row(Modifier.fillMaxWidth()) {
                         tabOrder.forEachIndexed { idx, fid ->
                             val selected = !isArchive && pagerState.currentPage == idx
+                            val isDropHover = hoveredStatus == fid && fid != "all"
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(34.dp)
+                                    .onGloballyPositioned { coords ->
+                                        if (fid != "all") statusDropBounds[fid] = coords.boundsInRoot()
+                                    }
                                     .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        when {
+                                            isDropHover && fid == "done" -> pal.emerald.copy(alpha = 0.35f)
+                                            isDropHover -> pal.indigoLight.copy(alpha = 0.32f)
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isDropHover) 1.5.dp else 0.dp,
+                                        color = if (isDropHover && fid == "done") pal.emerald else if (isDropHover) pal.indigoLight else Color.Transparent,
+                                        shape = RoundedCornerShape(11.dp)
+                                    )
                                     .clickable {
                                         onFilterChange(fid)
                                         scope.launch {
@@ -826,12 +936,36 @@ private fun MainTasksScreen(
                     onOpenNew = onOpenNew,
                     onOpenTask = onOpenTask,
                     onToggleSub = onToggleSub,
-                    onQuickToggleDone = onQuickToggleDone
+                    onQuickToggleDone = onQuickToggleDone,
+                    draggingTaskId = draggedTask?.id,
+                    hoveredGroup = hoveredGroup,
+                    onGroupBounds = { g, rect -> groupDropBounds[g] = rect },
+                    onDragStart = { task, rootPos ->
+                        draggedTask = task
+                        dragPosInRoot = rootPos
+                    },
+                    onDragMove = { delta ->
+                        dragPosInRoot += delta
+                    },
+                    onDragEnd = {
+                        val dt = draggedTask
+                        val hs = hoveredStatus
+                        val hg = hoveredGroup
+                        draggedTask = null
+                        if (dt != null) {
+                            when {
+                                hs != null -> statusIdToLabel[hs]?.let { onDropToStatus(dt.id, it) }
+                                hg != null && hg != dt.displayGroup(s.noGroup) -> onDropToGroup(dt.id, hg)
+                            }
+                        }
+                    },
+                    onDragCancel = { draggedTask = null }
                 )
             } else {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxWidth().weight(1f),
+                    userScrollEnabled = draggedTask == null,
                     beyondBoundsPageCount = 1
                 ) { pageIdx ->
                     TaskFilterPage(
@@ -849,6 +983,39 @@ private fun MainTasksScreen(
                         onToggleSub = onToggleSub,
                         onQuickToggleDone = onQuickToggleDone
                     )
+                }
+            }
+        }
+
+        // Floating Drag Ghost Card
+        draggedTask?.let { dt ->
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (dragPosInRoot.x - 130f).roundToInt(),
+                            (dragPosInRoot.y - 54f).roundToInt()
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = 0.78f
+                        scaleY = 0.78f
+                        alpha = 0.94f
+                        shadowElevation = 18f
+                    }
+                    .width(260.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(pal.card)
+                    .border(
+                        2.dp,
+                        if (hoveredStatus == "done") pal.emerald else pal.indigoLight,
+                        RoundedCornerShape(18.dp)
+                    )
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(dt.project, color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(dt.title, color = pal.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -888,7 +1055,14 @@ private fun TaskFilterPage(
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
     onToggleSub: (String, String) -> Unit,
-    onQuickToggleDone: (TaskItem) -> Unit
+    onQuickToggleDone: (TaskItem) -> Unit,
+    draggingTaskId: String?,
+    hoveredGroup: String?,
+    onGroupBounds: (String, Rect) -> Unit,
+    onDragStart: (TaskItem, Offset) -> Unit,
+    onDragMove: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
 ) {
     val filtered = remember(tasks, search, filterId) {
         val q = search.trim().lowercase()
@@ -950,9 +1124,19 @@ private fun TaskFilterPage(
                 val gTot = groupTasks.sumOf { it.subtasks.size }
 
                 item(key = "grp_$filterId:$groupName") {
+                    val isGrpHover = hoveredGroup == groupName
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { coords -> onGroupBounds(groupName, coords.boundsInRoot()) }
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (isGrpHover) pal.indigo.copy(alpha = 0.08f) else Color.Transparent)
+                            .border(
+                                width = if (isGrpHover) 1.5.dp else 0.dp,
+                                color = if (isGrpHover) pal.indigoLight.copy(alpha = 0.5f) else Color.Transparent,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .padding(if (isGrpHover) 6.dp else 0.dp)
                             .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1033,7 +1217,12 @@ private fun TaskFilterPage(
                                             onOpen = { onOpenTask(t.id) },
                                             onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                                             onToggleSub = { sid -> onToggleSub(t.id, sid) },
-                                            onQuickToggleDone = { onQuickToggleDone(t) }
+                                            onQuickToggleDone = { onQuickToggleDone(t) },
+                                            isDragging = draggingTaskId == t.id,
+                                            onDragStart = { rootPos -> onDragStart(t, rootPos) },
+                                            onDragMove = onDragMove,
+                                            onDragEnd = onDragEnd,
+                                            onDragCancel = onDragCancel
                                         )
                                     }
                                 }
@@ -1052,7 +1241,12 @@ private fun TaskFilterPage(
                     onOpen = { onOpenTask(t.id) },
                     onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                     onToggleSub = { sid -> onToggleSub(t.id, sid) },
-                    onQuickToggleDone = { onQuickToggleDone(t) }
+                    onQuickToggleDone = { onQuickToggleDone(t) },
+                    isDragging = draggingTaskId == t.id,
+                    onDragStart = { rootPos -> onDragStart(t, rootPos) },
+                    onDragMove = onDragMove,
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragCancel
                 )
             }
         }
@@ -1083,7 +1277,12 @@ private fun TaskCardItem(
     onOpen: () -> Unit,
     onToggleExpand: () -> Unit,
     onToggleSub: (String) -> Unit,
-    onQuickToggleDone: () -> Unit
+    onQuickToggleDone: () -> Unit,
+    isDragging: Boolean = false,
+    onDragStart: (Offset) -> Unit = {},
+    onDragMove: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {}
 ) {
     val pct = task.progressPercent()
     val doneCount = task.subtasks.count { it.done }
@@ -1099,9 +1298,29 @@ private fun TaskCardItem(
     }
     val dueBadge = dueBadgeInfo(task.due, task.status == "Готово", s)
 
+    val hapticCard = LocalHapticFeedback.current
+    var cardTopLeft by remember { mutableStateOf(Offset.Zero) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (isDragging) 0.32f else 1f)
+            .onGloballyPositioned { coords ->
+                cardTopLeft = coords.boundsInRoot().topLeft
+            }
+            .pointerInput(task.id) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        hapticCard.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onDragStart(cardTopLeft + localOffset)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDragMove(dragAmount)
+                    },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragCancel() }
+                )
+            }
             .clip(RoundedCornerShape(18.dp))
             .background(pal.card)
             .border(1.dp, if (task.status == "Готово") pal.emerald.copy(alpha = 0.35f) else pal.border, RoundedCornerShape(18.dp))
@@ -1535,6 +1754,7 @@ private fun CompleteConfirmDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaskDetailScreen(
     task: TaskItem,
@@ -1546,6 +1766,8 @@ private fun TaskDetailScreen(
     onDeleteAsk: () -> Unit,
     onToggleSub: (String) -> Unit,
     onAddSub: (String) -> Unit,
+    onEditSub: (String, String) -> Unit,
+    onMoveSub: (String, Int) -> Unit,
     onDeleteSub: (String) -> Unit,
     onAddLog: (String) -> Unit,
     onUploadImage: (android.net.Uri) -> Unit,
@@ -1692,14 +1914,34 @@ private fun TaskDetailScreen(
                         )
                     }
 
+                    var showFullDesc by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.descLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (s.isEn) "Fullscreen" else "На весь екран",
+                            color = pal.indigoLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showFullDesc = true }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     OutlinedTextField(
                         value = description,
                         onValueChange = { description = it },
-                        label = { Text(s.descLbl, fontSize = 11.sp) },
                         placeholder = { Text(s.descPh, fontSize = 12.sp) },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 160.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = pal.textPrimary,
@@ -1710,16 +1952,52 @@ private fun TaskDetailScreen(
                             unfocusedContainerColor = pal.inputBg
                         )
                     )
+                    if (showFullDesc) {
+                        AlertDialog(
+                            onDismissRequest = { showFullDesc = false },
+                            containerColor = pal.card,
+                            shape = RoundedCornerShape(22.dp),
+                            title = { Text(s.descLbl, color = pal.textPrimary, fontWeight = FontWeight.ExtraBold) },
+                            text = {
+                                OutlinedTextField(
+                                    value = description,
+                                    onValueChange = { description = it },
+                                    placeholder = { Text(s.descPh, fontSize = 12.sp) },
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                    modifier = Modifier.fillMaxWidth().height(280.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = pal.textPrimary,
+                                        unfocusedTextColor = pal.textPrimary,
+                                        focusedBorderColor = pal.indigoLight,
+                                        unfocusedBorderColor = pal.border,
+                                        focusedContainerColor = pal.inputBg,
+                                        unfocusedContainerColor = pal.inputBg
+                                    )
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = { showFullDesc = false },
+                                    colors = ButtonDefaults.buttonColors(containerColor = pal.indigo),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text(s.saveShort, color = Color.White, fontWeight = FontWeight.Bold) }
+                            }
+                        )
+                    }
                 }
             }
 
-            // Status Chips
+            // Status Chips (wrapped cleanly in FlowRow)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(s.statusLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         val statuses = listOf("В планах", "В роботі", "Готово", "Архів")
-                        items(statuses) { st ->
+                        statuses.forEach { st ->
                             val active = status == st
                             Box(
                                 Modifier
@@ -1926,7 +2204,9 @@ private fun TaskDetailScreen(
                         Text("${task.subtasks.count { it.done }} / ${task.subtasks.size}", color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    task.subtasks.forEach { sub ->
+                    var editingSubId by remember { mutableStateOf<String?>(null) }
+                    var editingSubText by remember { mutableStateOf("") }
+                    task.subtasks.forEachIndexed { idx, sub ->
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -1934,7 +2214,7 @@ private fun TaskDetailScreen(
                                 .background(pal.cardSoft)
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Box(
                                 Modifier
@@ -1950,13 +2230,70 @@ private fun TaskDetailScreen(
                             ) {
                                 if (sub.done) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
                             }
-                            Text(
-                                sub.text,
-                                color = if (sub.done) pal.textSecondary else pal.textPrimary,
-                                textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (editingSubId == sub.id) {
+                                OutlinedTextField(
+                                    value = editingSubText,
+                                    onValueChange = { editingSubText = it },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = {
+                                        if (editingSubText.isNotBlank()) onEditSub(sub.id, editingSubText)
+                                        editingSubId = null
+                                    }),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    null,
+                                    tint = pal.emerald,
+                                    modifier = Modifier.size(19.dp).clickable {
+                                        if (editingSubText.isNotBlank()) onEditSub(sub.id, editingSubText)
+                                        editingSubId = null
+                                    }
+                                )
+                            } else {
+                                Text(
+                                    sub.text,
+                                    color = if (sub.done) pal.textSecondary else pal.textPrimary,
+                                    textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            editingSubId = sub.id
+                                            editingSubText = sub.text
+                                        }
+                                )
+                                if (idx > 0) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowUp,
+                                        null,
+                                        tint = pal.textSecondary.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(17.dp).clickable { onMoveSub(sub.id, -1) }
+                                    )
+                                }
+                                if (idx < task.subtasks.lastIndex) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowDown,
+                                        null,
+                                        tint = pal.textSecondary.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(17.dp).clickable { onMoveSub(sub.id, 1) }
+                                    )
+                                }
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    null,
+                                    tint = pal.indigoLight.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(15.dp).clickable {
+                                        editingSubId = sub.id
+                                        editingSubText = sub.text
+                                    }
+                                )
+                            }
                             Icon(
                                 Icons.Rounded.Close,
                                 null,
@@ -1972,6 +2309,16 @@ private fun TaskDetailScreen(
                             onValueChange = { newSub = it },
                             placeholder = { Text(s.newSubPh, fontSize = 12.sp) },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = {
+                                if (newSub.isNotBlank()) {
+                                    onAddSub(newSub)
+                                    newSub = ""
+                                }
+                            }),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -2197,5 +2544,64 @@ private fun TaskDetailScreen(
                 onShowToast("${s.reminderLbl}: ${s.formatDateTime(it)}")
             }
         )
+    }
+}
+
+private data class ConfettiParticle(
+    val xFrac: Float,
+    val yFrac: Float,
+    val vx: Float,
+    val vy: Float,
+    val size: Float,
+    val color: Color,
+    val rotSpeed: Float
+)
+
+@Composable
+private fun ConfettiOverlay(seed: Long) {
+    val colors = remember {
+        listOf(
+            Color(0xFF6366F1),
+            Color(0xFF38BDF8),
+            Color(0xFF10B981),
+            Color(0xFFF59E0B),
+            Color(0xFFF43F5E),
+            Color(0xFFA855F7)
+        )
+    }
+    val particles = remember(seed) {
+        val rng = Random(seed)
+        List(52) {
+            val angle = rng.nextDouble(-Math.PI * 0.88, -Math.PI * 0.12)
+            val speed = rng.nextDouble(280.0, 820.0).toFloat()
+            ConfettiParticle(
+                xFrac = 0.5f + rng.nextFloat() * 0.18f - 0.09f,
+                yFrac = 0.42f + rng.nextFloat() * 0.08f,
+                vx = (cos(angle) * speed).toFloat(),
+                vy = (sin(angle) * speed).toFloat(),
+                size = rng.nextFloat() * 10f + 7f,
+                color = colors[rng.nextInt(colors.size)],
+                rotSpeed = rng.nextFloat() * 540f - 270f
+            )
+        }
+    }
+    val progress = remember(seed) { Animatable(0f) }
+    LaunchedEffect(seed) {
+        progress.snapTo(0f)
+        progress.animateTo(1f, animationSpec = tween(1250, easing = LinearOutSlowInEasing))
+    }
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val t = progress.value
+        val sec = t * 1.25f
+        val alpha = (1f - (t * t)).coerceIn(0f, 1f)
+        particles.forEach { p ->
+            val x = size.width * p.xFrac + p.vx * sec
+            val y = size.height * p.yFrac + p.vy * sec + 680f * sec * sec
+            drawRect(
+                color = p.color.copy(alpha = alpha),
+                topLeft = Offset(x, y),
+                size = androidx.compose.ui.geometry.Size(p.size, p.size * 0.6f)
+            )
+        }
     }
 }

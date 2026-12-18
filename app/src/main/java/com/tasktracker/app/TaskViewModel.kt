@@ -64,6 +64,9 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     private val _undoAction = MutableStateFlow<UndoStatusAction?>(null)
     val undoAction: StateFlow<UndoStatusAction?> = _undoAction.asStateFlow()
 
+    private val _celebrateEvent = MutableStateFlow<Long?>(null)
+    val celebrateEvent: StateFlow<Long?> = _celebrateEvent.asStateFlow()
+
     init {
         ReminderManager.reconcileAll(appCtx, _tasks.value)
         if (storage.apiUrl.isNotBlank() && storage.token.isNotBlank()) {
@@ -83,6 +86,14 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearUndo() {
         _undoAction.value = null
+    }
+
+    fun triggerCelebrate() {
+        _celebrateEvent.value = System.currentTimeMillis()
+    }
+
+    fun clearCelebrate() {
+        _celebrateEvent.value = null
     }
 
     fun setFilter(next: String) {
@@ -224,10 +235,14 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTask(updated: TaskItem, closeAfter: Boolean = false): Boolean {
+        val prevStatus = _tasks.value.find { it.id == updated.id }?.status
         val norm = updated.copy(status = normalizeKaizenStatus(updated.status))
         if (norm.status == "Готово" && norm.hasIncompleteSubtasks()) {
             showToast(s().doneGuardMsg)
             return false
+        }
+        if (norm.status == "Готово" && prevStatus != "Готово") {
+            triggerCelebrate()
         }
         val next = _tasks.value.map { if (it.id == norm.id) norm else it }
         commitLocal(next)
@@ -251,6 +266,9 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val updated = current.copy(status = norm)
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
+        if (norm == "Готово") {
+            triggerCelebrate()
+        }
         if (showUndo) {
             val msg = when (norm) {
                 "Готово" -> s().movedToDone
@@ -260,6 +278,17 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prev, msg)
         }
         return true
+    }
+
+    fun moveTaskToGroup(taskId: String, newGroup: String) {
+        val clean = newGroup.trim()
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        if (current.group.trim() == clean) return
+        if (clean.isNotEmpty()) ensureGroup(clean)
+        val updated = current.copy(group = clean)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
+        showToast("→ ${clean.ifEmpty { s().noGroup }}")
     }
 
     fun undoLastStatus() {
@@ -297,6 +326,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         if (newStatus != prevStatus) {
             if (newStatus == "Готово") {
+                triggerCelebrate()
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedToDone)
             } else if (prevStatus == "Готово" && newStatus == "В роботі") {
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedBack)
