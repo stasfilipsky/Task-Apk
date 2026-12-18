@@ -981,7 +981,30 @@ private fun MainTasksScreen(
                         onOpenNew = onOpenNew,
                         onOpenTask = onOpenTask,
                         onToggleSub = onToggleSub,
-                        onQuickToggleDone = onQuickToggleDone
+                        onQuickToggleDone = onQuickToggleDone,
+                        draggingTaskId = draggedTask?.id,
+                        hoveredGroup = hoveredGroup,
+                        onGroupBounds = { g, rect -> groupDropBounds[g] = rect },
+                        onDragStart = { task, rootPos ->
+                            draggedTask = task
+                            dragPosInRoot = rootPos
+                        },
+                        onDragMove = { delta ->
+                            dragPosInRoot += delta
+                        },
+                        onDragEnd = {
+                            val dt = draggedTask
+                            val hs = hoveredStatus
+                            val hg = hoveredGroup
+                            draggedTask = null
+                            if (dt != null) {
+                                when {
+                                    hs != null -> statusIdToLabel[hs]?.let { onDropToStatus(dt.id, it) }
+                                    hg != null && hg != dt.displayGroup(s.noGroup) -> onDropToGroup(dt.id, hg)
+                                }
+                            }
+                        },
+                        onDragCancel = { draggedTask = null }
                     )
                 }
             }
@@ -1473,7 +1496,7 @@ private fun TaskCardItem(
                     .padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Divider(color = pal.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = pal.border.copy(alpha = 0.6f))
                 task.subtasks.forEach { sub ->
                     Row(
                         Modifier
