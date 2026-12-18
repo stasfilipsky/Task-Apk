@@ -13,7 +13,10 @@ import androidx.activity.viewModels
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -32,6 +35,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -48,6 +53,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
@@ -116,13 +122,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     val tasks by vm.tasks.collectAsState()
+    val knownGroups by vm.knownGroups.collectAsState()
     val isSyncing by vm.isSyncing.collectAsState()
     val isOffline by vm.isOffline.collectAsState()
     val darkMode by vm.darkMode.collectAsState()
     val lang by vm.lang.collectAsState()
     val groupBy by vm.groupBy.collectAsState()
+    val filter by vm.filter.collectAsState()
     val openTaskId by vm.openTaskId.collectAsState()
+    val statsOpen by vm.statsOpen.collectAsState()
     val toast by vm.toast.collectAsState()
+    val undoAction by vm.undoAction.collectAsState()
 
     val pal = kaizenPalette(darkMode)
     val s = KaizenStrings(lang)
@@ -131,9 +141,12 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     var showNewDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var deleteConfirmTask by remember { mutableStateOf<TaskItem?>(null) }
+    var completeConfirmTask by remember { mutableStateOf<TaskItem?>(null) }
+    var newTaskPrefillGroup by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openNewFlag.value) {
         if (openNewFlag.value) {
+            newTaskPrefillGroup = null
             showNewDialog = true
             openNewFlag.value = false
         }
@@ -151,8 +164,16 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         }
     }
 
-    val groupCounts = remember(tasks, s.noGroup) {
+    LaunchedEffect(undoAction?.id) {
+        if (undoAction != null) {
+            delay(5000)
+            vm.clearUndo()
+        }
+    }
+
+    val groupCounts = remember(tasks, knownGroups, s.noGroup) {
         val map = linkedMapOf<String, Int>()
+        knownGroups.forEach { if (it.isNotBlank()) map[it] = 0 }
         tasks.forEach { t ->
             val g = t.displayGroup(s.noGroup)
             map[g] = (map[g] ?: 0) + 1
@@ -168,57 +189,132 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         val openTask = remember(tasks, openTaskId) {
             tasks.find { it.id == openTaskId }
         }
+        val screenKey = when {
+            statsOpen -> "stats"
+            openTask != null -> "detail:${openTask.id}"
+            else -> "main"
+        }
 
         AnimatedContent(
-            targetState = openTask,
+            targetState = screenKey,
             transitionSpec = {
-                if (targetState != null) {
-                    (slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(240))) togetherWith
-                        (slideOutHorizontally(tween(220)) { -it / 5 } + fadeOut(tween(180)))
+                val springSpec = spring<androidx.compose.ui.unit.IntOffset>(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+                if (targetState != "main") {
+                    (slideInHorizontally(springSpec) { it / 3 } + fadeIn(tween(240))) togetherWith
+                        (slideOutHorizontally(springSpec) { -it / 6 } + fadeOut(tween(180)))
                 } else {
-                    (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(180)))
+                    (slideInHorizontally(springSpec) { -it / 6 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(springSpec) { it / 3 } + fadeOut(tween(180)))
                 }
             },
             label = "screen_transition"
-        ) { targetTask ->
-            if (targetTask != null) {
-                TaskDetailScreen(
-                    task = targetTask,
-                    groupCounts = groupCounts,
-                    pal = pal,
-                    s = s,
-                    onBack = { vm.openTask(null) },
-                    onSave = { updated -> vm.updateTask(updated, closeAfter = true) },
-                    onDeleteAsk = { deleteConfirmTask = targetTask },
-                    onToggleSub = { subId -> vm.toggleSubtask(targetTask.id, subId) },
-                    onAddSub = { txt -> vm.addSubtask(targetTask.id, txt) },
-                    onDeleteSub = { subId -> vm.deleteSubtask(targetTask.id, subId) },
-                    onAddLog = { note -> vm.addLog(targetTask.id, note) },
-                    onUploadImage = { uri -> vm.uploadImage(targetTask.id, uri) },
-                    onShowToast = { msg -> vm.showToast(msg) }
-                )
-            } else {
-                MainTasksScreen(
-                    tasks = tasks,
-                    isSyncing = isSyncing,
-                    isOffline = isOffline,
-                    groupBy = groupBy,
-                    pal = pal,
-                    s = s,
-                    onToggleGroupBy = { vm.toggleGroupBy() },
-                    onSync = { vm.sync() },
-                    onOpenSettings = { showSettingsDialog = true },
-                    onOpenNew = { showNewDialog = true },
-                    onOpenTask = { vm.openTask(it) },
-                    onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) }
-                )
+        ) { key ->
+            when {
+                key == "stats" -> {
+                    ProgressStatsScreen(
+                        tasks = tasks,
+                        knownGroups = knownGroups,
+                        pal = pal,
+                        s = s,
+                        onBack = { vm.openStats(false) }
+                    )
+                }
+                key.startsWith("detail:") && openTask != null -> {
+                    TaskDetailScreen(
+                        task = openTask,
+                        groupCounts = groupCounts,
+                        pal = pal,
+                        s = s,
+                        onBack = { vm.openTask(null) },
+                        onSave = { updated ->
+                            vm.updateTask(updated, closeAfter = true)
+                        },
+                        onDeleteAsk = { deleteConfirmTask = openTask },
+                        onToggleSub = { subId -> vm.toggleSubtask(openTask.id, subId) },
+                        onAddSub = { txt -> vm.addSubtask(openTask.id, txt) },
+                        onDeleteSub = { subId -> vm.deleteSubtask(openTask.id, subId) },
+                        onAddLog = { note -> vm.addLog(openTask.id, note) },
+                        onUploadImage = { uri -> vm.uploadImage(openTask.id, uri) },
+                        onShowToast = { msg -> vm.showToast(msg) }
+                    )
+                }
+                else -> {
+                    MainTasksScreen(
+                        tasks = tasks,
+                        knownGroups = knownGroups,
+                        filter = filter,
+                        isSyncing = isSyncing,
+                        isOffline = isOffline,
+                        groupBy = groupBy,
+                        pal = pal,
+                        s = s,
+                        onFilterChange = { vm.setFilter(it) },
+                        onToggleGroupBy = { vm.toggleGroupBy() },
+                        onSync = { vm.sync() },
+                        onOpenSettings = { showSettingsDialog = true },
+                        onOpenStats = { vm.openStats(true) },
+                        onOpenNew = { prefill ->
+                            newTaskPrefillGroup = prefill
+                            showNewDialog = true
+                        },
+                        onOpenTask = { vm.openTask(it) },
+                        onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) },
+                        onQuickToggleDone = { t ->
+                            if (t.status == "Готово") {
+                                vm.moveTaskToStatus(t.id, "В роботі", showUndo = true)
+                            } else if (t.subtasks.isEmpty()) {
+                                completeConfirmTask = t
+                            } else if (t.hasIncompleteSubtasks()) {
+                                vm.showToast(s.doneGuardMsg)
+                            } else {
+                                vm.moveTaskToStatus(t.id, "Готово", showUndo = true)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Undo Banner (5 seconds)
+        AnimatedVisibility(
+            visible = undoAction != null,
+            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+        ) {
+            undoAction?.let { act ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF0F172A).copy(alpha = 0.96f))
+                        .border(1.dp, pal.indigoLight.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(act.message, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        s.undoBtn,
+                        color = pal.indigoLight,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { vm.undoLastStatus() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
 
         // Animated Toast Pill
         AnimatedVisibility(
-            visible = toast != null,
+            visible = toast != null && undoAction == null,
             enter = slideInVertically(tween(220)) { it } + fadeIn(tween(200)),
             exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(180)),
             modifier = Modifier
@@ -242,10 +338,15 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                 groupCounts = groupCounts,
                 pal = pal,
                 s = s,
-                onDismiss = { showNewDialog = false },
-                onCreate = { title, proj, grp, prio, due ->
-                    vm.createTask(title, proj, grp, prio, due)
+                onDismiss = {
                     showNewDialog = false
+                    newTaskPrefillGroup = null
+                },
+                onCreate = { title, proj, grp, prio, due ->
+                    val finalGrp = grp.ifBlank { newTaskPrefillGroup.orEmpty() }
+                    vm.createTask(title, proj, finalGrp, prio, due)
+                    showNewDialog = false
+                    newTaskPrefillGroup = null
                 }
             )
         }
@@ -277,7 +378,20 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
             )
         }
 
-        // Animated Splash Screen Overlay
+        completeConfirmTask?.let { t ->
+            CompleteConfirmDialog(
+                taskTitle = t.title,
+                pal = pal,
+                s = s,
+                onDismiss = { completeConfirmTask = null },
+                onConfirm = {
+                    vm.moveTaskToStatus(t.id, "Готово", showUndo = true)
+                    completeConfirmTask = null
+                }
+            )
+        }
+
+        // Clean Animated Splash Screen Overlay
         AnimatedVisibility(
             visible = showSplash,
             exit = fadeOut(tween(340)) + scaleOut(tween(340), targetScale = 1.04f)
@@ -393,47 +507,59 @@ private fun KaizenSplashScreen(pal: KaizenPalette, s: KaizenStrings) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MainTasksScreen(
     tasks: List<TaskItem>,
+    knownGroups: List<String>,
+    filter: String,
     isSyncing: Boolean,
     isOffline: Boolean,
     groupBy: Boolean,
     pal: KaizenPalette,
     s: KaizenStrings,
+    onFilterChange: (String) -> Unit,
     onToggleGroupBy: () -> Unit,
     onSync: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenNew: () -> Unit,
+    onOpenStats: () -> Unit,
+    onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
-    onToggleSub: (String, String) -> Unit
+    onToggleSub: (String, String) -> Unit,
+    onQuickToggleDone: (TaskItem) -> Unit
 ) {
+    val tabOrder = remember { listOf("all", "planned", "in_progress", "done") }
+    val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
     var search by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf("active") }
     val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberCoroutineScope()
+
+    val isArchive = filter == "archive"
+    val initialPage = remember { tabOrder.indexOf(filter).coerceAtLeast(0) }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { tabOrder.size })
+
+    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, isArchive) {
+        if (!isArchive && !pagerState.isScrollInProgress) {
+            val target = tabOrder[pagerState.currentPage]
+            if (filter != target) onFilterChange(target)
+        }
+    }
+
+    LaunchedEffect(filter) {
+        val idx = tabOrder.indexOf(filter)
+        if (idx >= 0 && pagerState.currentPage != idx) {
+            pagerState.animateScrollToPage(
+                page = idx,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+            )
+        }
+    }
 
     val allSubs = remember(tasks) { tasks.flatMap { it.subtasks } }
     val doneSubs = remember(allSubs) { allSubs.count { it.done } }
     val totalPct = if (allSubs.isEmpty()) 0 else ((doneSubs.toFloat() / allSubs.size) * 100).toInt()
     val activeCount = remember(tasks) { tasks.count { it.status != "Готово" && it.status != "Архів" } }
-
-    val filtered = remember(tasks, search, filter) {
-        tasks.filter { t ->
-            val q = search.trim().lowercase()
-            val matchQ = q.isEmpty() ||
-                t.title.lowercase().contains(q) ||
-                t.project.lowercase().contains(q) ||
-                t.group.lowercase().contains(q)
-            val matchF = when (filter) {
-                "active" -> t.status != "Готово" && t.status != "Архів"
-                "done" -> t.status == "Готово"
-                "archive" -> t.status == "Архів"
-                else -> true
-            }
-            matchQ && matchF
-        }
-    }
 
     val spinTrans = rememberInfiniteTransition(label = "sync_spin")
     val spinAngle by spinTrans.animateFloat(
@@ -444,15 +570,16 @@ private fun MainTasksScreen(
     )
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Top App Bar
-            item {
+        Column(Modifier.fillMaxSize()) {
+            // Fixed Top Header (App Bar + Hero Progress + Search + 4-Tab Sliding Pill)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Top App Bar
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -490,6 +617,22 @@ private fun MainTasksScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                if (isArchive) onFilterChange(tabOrder[pagerState.currentPage])
+                                else onFilterChange("archive")
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isArchive) pal.indigo.copy(alpha = 0.2f) else Color.Transparent)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Archive,
+                                contentDescription = s.fArchive,
+                                tint = if (isArchive) pal.indigoLight else pal.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         IconButton(onClick = onToggleGroupBy) {
                             Icon(
                                 Icons.Rounded.FolderCopy,
@@ -513,59 +656,66 @@ private fun MainTasksScreen(
                         }
                     }
                 }
-            }
 
-            // Hero Progress Card
-            item {
+                // Tappable Hero Progress Card -> Opens Full Analytics Screen
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
                         .background(pal.heroBrush)
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                        .clickable { onOpenStats() }
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            s.totalProgress.uppercase(),
-                            color = Color(0xFFE0E7FF),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                s.totalProgress.uppercase(),
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                            Icon(Icons.Rounded.BarChart, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(14.dp))
+                        }
                         Text(
                             s.ofSubtasks(doneSubs, allSubs.size),
                             color = Color.White,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            s.activeTasks(activeCount),
-                            color = Color(0xFFE0E7FF),
+                            s.activeTasks(activeCount) + "  ›",
+                            color = Color.White.copy(alpha = 0.85f),
                             fontSize = 11.sp
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(54.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp)),
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("$totalPct%", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("$totalPct%", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
-            }
 
-            // Search Bar
-            item {
+                // Search Bar
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text(s.searchPh, fontSize = 13.sp, color = pal.textSecondary) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = pal.textSecondary, modifier = Modifier.size(19.dp)) },
+                    placeholder = { Text(s.searchPh, fontSize = 12.sp, color = pal.textSecondary) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (search.isNotEmpty()) {
+                            IconButton(onClick = { search = "" }) {
+                                Icon(Icons.Rounded.Close, null, tint = pal.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -574,59 +724,244 @@ private fun MainTasksScreen(
                         unfocusedTextColor = pal.textPrimary,
                         focusedBorderColor = pal.indigoLight,
                         unfocusedBorderColor = pal.border,
-                        focusedContainerColor = pal.card,
-                        unfocusedContainerColor = pal.card
+                        focusedContainerColor = pal.inputBg,
+                        unfocusedContainerColor = pal.inputBg
                     )
                 )
-            }
 
-            // Filter Chips
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val tabs = listOf("active" to s.fActive, "all" to s.fAll, "done" to s.fDone, "archive" to s.fArchive)
-                    items(tabs) { (id, lbl) ->
-                        val active = filter == id
+                // Single-row 4-Tab Bar with Smooth Continuous Sliding Pill
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(pal.card)
+                        .border(1.dp, pal.border, RoundedCornerShape(14.dp))
+                        .padding(3.dp)
+                ) {
+                    val tabWidth = maxWidth / tabOrder.size
+                    val continuousPos = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, (tabOrder.size - 1).toFloat())
+                    if (!isArchive) {
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (active) pal.indigo else pal.card)
-                                .border(1.dp, if (active) pal.indigo else pal.border, CircleShape)
-                                .clickable { filter = id }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                lbl,
-                                color = if (active) Color.White else pal.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                                .offset(x = tabWidth * continuousPos)
+                                .width(tabWidth)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    Brush.linearGradient(listOf(pal.indigo, pal.indigoLight))
+                                )
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        tabOrder.forEachIndexed { idx, fid ->
+                            val selected = !isArchive && pagerState.currentPage == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable {
+                                        onFilterChange(fid)
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                page = idx,
+                                                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    tabLabels[idx],
+                                    color = if (selected) Color.White else pal.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // Empty State
-            if (filtered.isEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        Text(s.noTasks, color = pal.textSecondary, fontSize = 13.sp)
+                // Archive Banner
+                AnimatedVisibility(visible = isArchive) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pal.indigo.copy(alpha = 0.14f))
+                            .border(1.dp, pal.indigo.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Archive, null, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
+                            Text(s.fArchive, color = pal.indigoLight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            s.backToTasks,
+                            color = pal.indigoLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { onFilterChange(tabOrder[pagerState.currentPage]) }
+                        )
                     }
                 }
-            } else if (groupBy) {
-                val grouped = filtered.groupBy { it.displayGroup(s.noGroup) }
-                grouped.forEach { (gName, gTasks) ->
-                    val collapsed = collapsedGroups[gName] == true
-                    val gDone = gTasks.sumOf { t -> t.subtasks.count { it.done } }
-                    val gTot = gTasks.sumOf { t -> t.subtasks.size }
+            }
 
-                    item(key = "hdr_$gName") {
-                        val chevRot by animateFloatAsState(if (collapsed) -90f else 0f, tween(200), label = "g_chev")
+            // Content Area: Archive List OR Native 1:1 HorizontalPager for the 4 Main Tabs
+            if (isArchive) {
+                TaskFilterPage(
+                    filterId = "archive",
+                    tasks = tasks,
+                    knownGroups = knownGroups,
+                    search = search,
+                    groupBy = groupBy,
+                    collapsedGroups = collapsedGroups,
+                    expandedTaskIds = expandedTaskIds,
+                    pal = pal,
+                    s = s,
+                    onOpenNew = onOpenNew,
+                    onOpenTask = onOpenTask,
+                    onToggleSub = onToggleSub,
+                    onQuickToggleDone = onQuickToggleDone
+                )
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    beyondBoundsPageCount = 1
+                ) { pageIdx ->
+                    TaskFilterPage(
+                        filterId = tabOrder[pageIdx],
+                        tasks = tasks,
+                        knownGroups = knownGroups,
+                        search = search,
+                        groupBy = groupBy,
+                        collapsedGroups = collapsedGroups,
+                        expandedTaskIds = expandedTaskIds,
+                        pal = pal,
+                        s = s,
+                        onOpenNew = onOpenNew,
+                        onOpenTask = onOpenTask,
+                        onToggleSub = onToggleSub,
+                        onQuickToggleDone = onQuickToggleDone
+                    )
+                }
+            }
+        }
+
+        // Floating Action Button (hidden inside Archive)
+        AnimatedVisibility(
+            visible = !isArchive,
+            enter = scaleIn(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = scaleOut(tween(160)) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 22.dp)
+        ) {
+            FloatingActionButton(
+                onClick = { onOpenNew(null) },
+                containerColor = pal.indigo,
+                contentColor = Color.White,
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = s.newTaskTitle, modifier = Modifier.size(26.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskFilterPage(
+    filterId: String,
+    tasks: List<TaskItem>,
+    knownGroups: List<String>,
+    search: String,
+    groupBy: Boolean,
+    collapsedGroups: MutableMap<String, Boolean>,
+    expandedTaskIds: MutableMap<String, Boolean>,
+    pal: KaizenPalette,
+    s: KaizenStrings,
+    onOpenNew: (String?) -> Unit,
+    onOpenTask: (String) -> Unit,
+    onToggleSub: (String, String) -> Unit,
+    onQuickToggleDone: (TaskItem) -> Unit
+) {
+    val filtered = remember(tasks, search, filterId) {
+        val q = search.trim().lowercase()
+        tasks.filter { t ->
+            val matchQ = q.isEmpty() ||
+                t.title.lowercase().contains(q) ||
+                t.project.lowercase().contains(q) ||
+                t.group.lowercase().contains(q)
+            val matchF = when (filterId) {
+                "planned" -> t.status == "В планах"
+                "in_progress" -> t.status == "В роботі"
+                "done" -> t.status == "Готово"
+                "archive" -> t.status == "Архів"
+                else -> t.status != "Архів"
+            }
+            matchQ && matchF
+        }
+    }
+
+    val groupedMap = remember(filtered, knownGroups, search, groupBy, s.noGroup) {
+        val map = linkedMapOf<String, MutableList<TaskItem>>()
+        if (groupBy) {
+            if (search.isBlank()) {
+                knownGroups.forEach { g -> if (g.isNotBlank()) map[g] = mutableListOf() }
+            }
+            filtered.forEach { t ->
+                val g = t.displayGroup(s.noGroup)
+                map.getOrPut(g) { mutableListOf() }.add(t)
+            }
+        }
+        map
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (filtered.isEmpty() && (!groupBy || groupedMap.isEmpty())) {
+            item {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val emptyMsg = when (filterId) {
+                        "archive" -> s.emptyArchive
+                        "done" -> s.emptyDone
+                        else -> s.noTasks
+                    }
+                    Text(emptyMsg, color = pal.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        } else if (groupBy) {
+            groupedMap.forEach { (groupName, groupTasks) ->
+                val collapsed = collapsedGroups[groupName] == true
+                val gDone = groupTasks.sumOf { it.subtasks.count { sub -> sub.done } }
+                val gTot = groupTasks.sumOf { it.subtasks.size }
+
+                item(key = "grp_$filterId:$groupName") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { collapsedGroups[gName] = !collapsed }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                .clickable { collapsedGroups[groupName] = !collapsed }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -635,75 +970,107 @@ private fun MainTasksScreen(
                                     Icons.Rounded.KeyboardArrowDown,
                                     null,
                                     tint = pal.textSecondary,
-                                    modifier = Modifier.size(18.dp).rotate(chevRot)
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .rotate(if (collapsed) -90f else 0f)
                                 )
                                 Text(
-                                    gName.uppercase(),
-                                    color = pal.textPrimary.copy(alpha = 0.85f),
+                                    groupName.uppercase(),
+                                    color = pal.textSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.7.sp
+                                    letterSpacing = 0.6.sp
                                 )
-                                Text(
-                                    "${gTasks.size}",
-                                    color = pal.textSecondary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
+                                Box(
+                                    Modifier
                                         .clip(CircleShape)
-                                        .background(pal.card)
-                                        .border(1.dp, pal.border, CircleShape)
-                                        .padding(horizontal = 7.dp, vertical = 1.dp)
-                                )
+                                        .background(pal.border.copy(alpha = 0.6f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text("${groupTasks.size}", color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
-                            Text("$gDone/$gTot", color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("$gDone/$gTot", color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                if (filterId != "archive") {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .clickable { onOpenNew(groupName) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = s.addTaskToGroup, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
                         }
-                    }
 
-                    if (!collapsed) {
-                        items(gTasks, key = { it.id }) { task ->
-                            TaskCardItem(
-                                task = task,
-                                expanded = expandedTaskIds[task.id] ?: (tasks.size <= 2),
-                                pal = pal,
-                                s = s,
-                                onToggleExpand = {
-                                    val cur = expandedTaskIds[task.id] ?: (tasks.size <= 2)
-                                    expandedTaskIds[task.id] = !cur
-                                },
-                                onOpenTask = { onOpenTask(task.id) },
-                                onToggleSub = { sid -> onToggleSub(task.id, sid) }
-                            )
+                        AnimatedVisibility(
+                            visible = !collapsed,
+                            enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)) + fadeOut(tween(150))
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (groupTasks.isEmpty()) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(1.dp, pal.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(s.dropHere, color = pal.textSecondary.copy(alpha = 0.7f), fontSize = 11.sp)
+                                    }
+                                } else {
+                                    groupTasks.forEach { t ->
+                                        TaskCardItem(
+                                            task = t,
+                                            expanded = expandedTaskIds[t.id] == true,
+                                            pal = pal,
+                                            s = s,
+                                            onOpen = { onOpenTask(t.id) },
+                                            onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
+                                            onToggleSub = { sid -> onToggleSub(t.id, sid) },
+                                            onQuickToggleDone = { onQuickToggleDone(t) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            } else {
-                items(filtered, key = { it.id }) { task ->
-                    TaskCardItem(
-                        task = task,
-                        expanded = expandedTaskIds[task.id] ?: false,
-                        pal = pal,
-                        s = s,
-                        onToggleExpand = { expandedTaskIds[task.id] = !(expandedTaskIds[task.id] ?: false) },
-                        onOpenTask = { onOpenTask(task.id) },
-                        onToggleSub = { sid -> onToggleSub(task.id, sid) }
-                    )
                 }
             }
+        } else {
+            items(filtered, key = { "$filterId:${it.id}" }) { t ->
+                TaskCardItem(
+                    task = t,
+                    expanded = expandedTaskIds[t.id] == true,
+                    pal = pal,
+                    s = s,
+                    onOpen = { onOpenTask(t.id) },
+                    onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
+                    onToggleSub = { sid -> onToggleSub(t.id, sid) },
+                    onQuickToggleDone = { onQuickToggleDone(t) }
+                )
+            }
         }
+    }
+}
 
-        // Floating Action Button
-        FloatingActionButton(
-            onClick = onOpenNew,
-            containerColor = pal.indigo,
-            contentColor = Color.White,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(18.dp)
-        ) {
-            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(26.dp))
-        }
+@Composable
+private fun dueBadgeInfo(due: String, isDone: Boolean, s: KaizenStrings): Pair<String, Color>? {
+    if (due.isBlank() || isDone || !due.contains("-")) return null
+    val cal = Calendar.getInstance()
+    val today = "%04d-%02d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+    cal.add(Calendar.DAY_OF_YEAR, 1)
+    val tomorrow = "%04d-%02d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+    return when {
+        due < today -> s.overdueLbl to Color(0xFFF43F5E)
+        due == today -> s.todayLbl to Color(0xFFF59E0B)
+        due == tomorrow -> s.tomorrowLbl to Color(0xFF38BDF8)
+        else -> s.formatDateOnly(due) to Color(0xFF94A3B8)
     }
 }
 
@@ -713,180 +1080,459 @@ private fun TaskCardItem(
     expanded: Boolean,
     pal: KaizenPalette,
     s: KaizenStrings,
+    onOpen: () -> Unit,
     onToggleExpand: () -> Unit,
-    onOpenTask: () -> Unit,
-    onToggleSub: (String) -> Unit
+    onToggleSub: (String) -> Unit,
+    onQuickToggleDone: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
     val pct = task.progressPercent()
+    val doneCount = task.subtasks.count { it.done }
     val animPct by animateFloatAsState(
-        targetValue = pct / 100f,
-        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        targetValue = (pct / 100f).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
         label = "card_prog"
     )
-    val chevRot by animateFloatAsState(if (expanded) 180f else 0f, tween(220), label = "s_chev")
-
     val prioColor = when (task.priority) {
-        "Високий" -> pal.rose
-        "Середній" -> pal.amber
-        else -> pal.emerald
+        "Високий" -> Color(0xFFF43F5E)
+        "Низький" -> Color(0xFF94A3B8)
+        else -> pal.amber
     }
+    val dueBadge = dueBadgeInfo(task.due, task.status == "Готово", s)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
             .clip(RoundedCornerShape(18.dp))
             .background(pal.card)
-            .border(1.dp, pal.border, RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .border(1.dp, if (task.status == "Готово") pal.emerald.copy(alpha = 0.35f) else pal.border, RoundedCornerShape(18.dp))
+            .clickable { onOpen() }
+            .padding(14.dp)
+            .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // Clickable header opens full Task Detail Page
-        Column(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenTask),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(task.project, color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(prioColor.copy(alpha = 0.16f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(task.priority, color = prioColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Text(
-                    "$pct%",
-                    color = if (pct == 100) pal.emerald else pal.indigoLight,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
-
-            Text(
-                task.title,
-                color = pal.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 20.sp
-            )
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(pal.border.copy(alpha = 0.6f))
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(animPct.coerceIn(0f, 1f))
-                        .clip(CircleShape)
-                        .background(if (pct == 100) Brush.linearGradient(listOf(pal.emerald, pal.emerald)) else pal.heroBrush)
-                )
-            }
-        }
-
-        // Meta + Expand/Collapse Subtasks Row
+        // Badges row
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (task.due.isBlank()) s.noDue else s.formatDateOnly(task.due),
-                    color = pal.textSecondary,
-                    fontSize = 11.sp
-                )
-                if (task.remindAt.isNotBlank()) {
-                    Icon(Icons.Rounded.Alarm, null, tint = pal.indigoLight, modifier = Modifier.size(13.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(task.project, color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(prioColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(task.priority, color = prioColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(pal.border.copy(alpha = 0.55f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(task.status, color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text(
+                "$pct%",
+                color = if (pct == 100) pal.emerald else pal.indigoLight,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+
+        // Title
+        Text(
+            task.title,
+            color = if (task.status == "Готово") pal.textSecondary else pal.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            textDecoration = if (task.status == "Готово") TextDecoration.LineThrough else TextDecoration.None
+        )
+
+        // Smooth Progress Bar
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(CircleShape)
+                .background(pal.border.copy(alpha = 0.6f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(animPct)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(if (pct == 100) Brush.horizontalGradient(listOf(pal.emerald, pal.emerald)) else pal.heroBrush)
+            )
+        }
+
+        // Meta & Quick Complete Row
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                dueBadge?.let { (label, col) ->
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(col.copy(alpha = 0.16f))
+                            .border(1.dp, col.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(label, color = col, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 if (task.images.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Rounded.Image, null, tint = pal.textSecondary, modifier = Modifier.size(13.dp))
-                        Text("${task.images.size}", color = pal.textSecondary, fontSize = 11.sp)
+                    Text("🖼 ${task.images.size}", color = pal.textSecondary, fontSize = 10.sp)
+                }
+                if (task.links.isNotEmpty()) {
+                    Text("🔗 ${task.links.size}", color = pal.textSecondary, fontSize = 10.sp)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (task.subtasks.isEmpty() && task.status != "Архів") {
+                    val isDone = task.status == "Готово"
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isDone) pal.emerald.copy(alpha = 0.18f) else pal.indigo.copy(alpha = 0.16f))
+                            .border(1.dp, if (isDone) pal.emerald.copy(alpha = 0.4f) else pal.indigo.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .clickable { onQuickToggleDone() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (isDone) s.reopenBtn else s.completeBtn,
+                            color = if (isDone) pal.emerald else pal.indigoLight,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (task.subtasks.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleExpand() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            s.subtasksCount(doneCount, task.subtasks.size),
+                            color = pal.indigoLight,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            null,
+                            tint = pal.indigoLight,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .rotate(if (expanded) 180f else 0f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Expandable Subtasks
+        AnimatedVisibility(
+            visible = expanded && task.subtasks.isNotEmpty(),
+            enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(160)),
+            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)) + fadeOut(tween(140))
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Divider(color = pal.border.copy(alpha = 0.6f))
+                task.subtasks.forEach { sub ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onToggleSub(sub.id) }
+                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = sub.done,
+                            onCheckedChange = { onToggleSub(sub.id) },
+                            modifier = Modifier.size(20.dp),
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = pal.indigo,
+                                uncheckedColor = pal.textSecondary,
+                                checkmarkColor = Color.White
+                            )
+                        )
+                        Text(
+                            sub.text,
+                            color = if (sub.done) pal.textSecondary else pal.textPrimary,
+                            fontSize = 12.sp,
+                            textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgressStatsScreen(
+    tasks: List<TaskItem>,
+    knownGroups: List<String>,
+    pal: KaizenPalette,
+    s: KaizenStrings,
+    onBack: () -> Unit
+) {
+    val allSubs = remember(tasks) { tasks.flatMap { it.subtasks } }
+    val doneSubs = remember(allSubs) { allSubs.count { it.done } }
+    val totalPct = if (allSubs.isEmpty()) 0 else ((doneSubs.toFloat() / allSubs.size) * 100).toInt()
+    val doneTasks = tasks.count { it.status == "Готово" }
+    val activeTotal = tasks.count { it.status != "Архів" }
+    val plannedCount = tasks.count { it.status == "В планах" }
+    val doingCount = tasks.count { it.status == "В роботі" }
+    val archiveCount = tasks.count { it.status == "Архів" }
+
+    val cal = Calendar.getInstance()
+    val today = "%04d-%02d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+    val overdueCount = tasks.count { it.status != "Готово" && it.status != "Архів" && it.due.isNotBlank() && it.due < today }
+    val todayCount = tasks.count { it.status != "Готово" && it.status != "Архів" && it.due == today }
+    val highCount = tasks.count { it.status != "Готово" && it.status != "Архів" && it.priority == "Високий" }
+
+    val animSweep by animateFloatAsState(
+        targetValue = (totalPct / 100f) * 360f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
+        label = "stats_sweep"
+    )
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(pal.bg)
+    ) {
+        // Header
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) {
+                Icon(Icons.Rounded.ArrowBack, null, tint = pal.textPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(s.back, color = pal.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(s.statsTitle, color = pal.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(64.dp))
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Ring Summary Card
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(pal.card)
+                        .border(1.dp, pal.border, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawArc(
+                                color = pal.border.copy(alpha = 0.6f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = 18f, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                brush = pal.heroBrush,
+                                startAngle = -90f,
+                                sweepAngle = animSweep,
+                                useCenter = false,
+                                style = Stroke(width = 18f, cap = StrokeCap.Round)
+                            )
+                        }
+                        Text("$totalPct%", color = pal.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(s.totalProgress, color = pal.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${s.statsTasksDone}: $doneTasks / $activeTotal", color = pal.textSecondary, fontSize = 12.sp)
+                        Text("${s.statsStepsDone}: $doneSubs / ${allSubs.size}", color = pal.indigoLight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    s.subtasksCount(task.subtasks.count { it.done }, task.subtasks.size),
-                    color = pal.indigoLight,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Icon(
-                    Icons.Rounded.KeyboardArrowDown,
-                    null,
-                    tint = pal.indigoLight,
-                    modifier = Modifier.size(16.dp).rotate(chevRot)
-                )
-            }
-        }
-
-        // Collapsible Subtasks List
-        if (expanded) {
-            HorizontalDivider(color = pal.border.copy(alpha = 0.7f))
-            if (task.subtasks.isEmpty()) {
-                Text(s.noSubtasks, color = pal.textSecondary, fontSize = 12.sp)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    task.subtasks.forEach { sub ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleSub(sub.id)
-                                }
-                                .padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (sub.done) pal.indigo else Color.Transparent)
-                                    .border(1.5.dp, if (sub.done) pal.indigo else pal.textSecondary, RoundedCornerShape(6.dp)),
-                                contentAlignment = Alignment.Center
+            // Focus KPI row
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(s.statsFocus.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(
+                            Triple(s.statsOverdue, overdueCount, Color(0xFFF43F5E)),
+                            Triple(s.statsToday, todayCount, pal.amber),
+                            Triple(s.statsHigh, highCount, pal.indigoLight)
+                        ).forEach { (lbl, cnt, col) ->
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(pal.card)
+                                    .border(1.dp, pal.border, RoundedCornerShape(16.dp))
+                                    .padding(vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (sub.done) {
-                                    Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text("$cnt", color = if (cnt > 0) col else pal.textSecondary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(lbl, color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // By Status
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.card)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(s.statsByStatus.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                    val rows = listOf(
+                        Triple(s.fPlanned, plannedCount, Color(0xFF94A3B8)),
+                        Triple(s.fInProgress, doingCount, pal.indigoLight),
+                        Triple(s.fDone, doneTasks, pal.emerald),
+                        Triple(s.fArchive, archiveCount, Color(0xFF64748B))
+                    )
+                    rows.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            pair.forEach { (lbl, cnt, col) ->
+                                Row(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(pal.bg.copy(alpha = 0.5f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(col))
+                                        Text(lbl, color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text("$cnt", color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             }
-                            Text(
-                                sub.text,
-                                color = if (sub.done) pal.textSecondary else pal.textPrimary,
-                                textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f)
-                            )
+                        }
+                    }
+                }
+            }
+
+            // By Group
+            item {
+                val groups = (knownGroups + tasks.map { it.displayGroup(s.noGroup) }).distinct().filter { it.isNotBlank() }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.card)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(s.statsByGroup.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                    groups.forEach { g ->
+                        val gTasks = tasks.filter { it.displayGroup(s.noGroup) == g && it.status != "Архів" }
+                        val gDone = gTasks.sumOf { it.subtasks.count { sub -> sub.done } }
+                        val gTot = gTasks.sumOf { it.subtasks.size }
+                        val gPct = if (gTot == 0) 0 else ((gDone.toFloat() / gTot) * 100).toInt()
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(g, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("$gDone/$gTot • $gPct%", color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                                    .background(pal.border.copy(alpha = 0.6f))
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth((gPct / 100f).coerceIn(0f, 1f))
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(pal.heroBrush)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CompleteConfirmDialog(
+    taskTitle: String,
+    pal: KaizenPalette,
+    s: KaizenStrings,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = pal.card,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text(s.completeConfirmTitle, color = pal.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(taskTitle, color = pal.indigoLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(s.completeConfirmSub, color = pal.textSecondary, fontSize = 12.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel, color = pal.textSecondary) }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = pal.emerald),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(s.completeBtn, color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1072,7 +1718,7 @@ private fun TaskDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(s.statusLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val statuses = listOf("До виконання", "В роботі", "На перевірці", "Готово", "Архів")
+                        val statuses = listOf("В планах", "В роботі", "Готово", "Архів")
                         items(statuses) { st ->
                             val active = status == st
                             Box(
@@ -1080,7 +1726,7 @@ private fun TaskDetailScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) pal.indigo else pal.card)
                                     .border(1.dp, if (active) pal.indigo else pal.border, RoundedCornerShape(12.dp))
-                                    .clickable { status = st }
+                                    .clickable { if (st == "Готово" && task.hasIncompleteSubtasks()) onShowToast(s.doneGuardMsg) else status = st }
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Text(st, color = if (active) Color.White else pal.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

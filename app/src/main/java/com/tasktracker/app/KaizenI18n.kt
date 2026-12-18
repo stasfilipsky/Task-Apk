@@ -3,18 +3,43 @@ package com.tasktracker.app
 class KaizenStrings(val lang: String) {
     val isEn: Boolean get() = lang == "en"
 
+    fun ukPlural(n: Int, one: String, few: String, many: String): String {
+        val m10 = n % 10
+        val m100 = n % 100
+        return when {
+            m10 == 1 && m100 != 11 -> one
+            m10 in 2..4 && m100 !in 12..14 -> few
+            else -> many
+        }
+    }
+
     val synced get() = if (isEn) "Synced" else "Синхронізовано"
     val offline get() = if (isEn) "Offline cache" else "Офлайн-кеш"
     val totalProgress get() = if (isEn) "Overall progress" else "Загальний прогрес"
-    fun ofSubtasks(done: Int, total: Int) = if (isEn) "$done of $total subtasks" else "$done з $total підзадач"
-    fun activeTasks(n: Int) = if (isEn) "$n active tasks" else "$n активних задач"
+    fun ofSubtasks(done: Int, total: Int) = if (isEn)
+        "$done of $total ${if (total == 1) "step" else "steps"}"
+    else
+        "$done з $total ${ukPlural(total, "кроку", "кроків", "кроків")}"
+    fun activeTasks(n: Int) = if (isEn)
+        "$n active ${if (n == 1) "task" else "tasks"}"
+    else
+        "$n ${ukPlural(n, "активна задача", "активні задачі", "активних задач")}"
     val searchPh get() = if (isEn) "Search task or group..." else "Пошук задачі або групи..."
-    val fActive get() = if (isEn) "Active" else "Активні"
     val fAll get() = if (isEn) "All" else "Всі"
+    val fPlanned get() = if (isEn) "Planned" else "В планах"
+    val fInProgress get() = if (isEn) "Doing" else "В роботі"
     val fDone get() = if (isEn) "Done" else "Готово"
     val fArchive get() = if (isEn) "Archive" else "Архів"
+    val backToTasks get() = if (isEn) "Back to tasks" else "До задач"
     val noTasks get() = if (isEn) "No tasks" else "Задач немає"
-    fun subtasksCount(done: Int, total: Int) = if (isEn) "$done/$total subtasks" else "$done/$total підзадач"
+    val emptyDone get() = if (isEn) "Complete a task to celebrate!" else "Закрий першу задачу — відсвяткуємо!"
+    val emptyArchive get() = if (isEn) "Archive is calm & empty" else "В архіві тиша та порядок"
+    val dropHere get() = if (isEn) "No tasks in this group" else "У цій групі поки порожньо"
+    val addTaskToGroup get() = if (isEn) "Add task to group" else "Додати задачу в групу"
+    fun subtasksCount(done: Int, total: Int) = if (isEn)
+        "$done/$total ${if (total == 1) "subtask" else "subtasks"}"
+    else
+        "$done/$total ${ukPlural(total, "підзадача", "підзадачі", "підзадач")}"
     val noSubtasks get() = if (isEn) "No subtasks yet" else "Підзадач ще немає"
     val noDue get() = if (isEn) "No date" else "Без дати"
     val noGroup get() = if (isEn) "No group" else "Без групи"
@@ -66,6 +91,26 @@ class KaizenStrings(val lang: String) {
     val createdToast get() = if (isEn) "Task created" else "Задачу створено"
     val offlineSaved get() = if (isEn) "Saved offline" else "Збережено офлайн"
     val syncDone get() = if (isEn) "Synced with Google Sheet" else "Синхронізовано з Google Таблицею"
+    val doneGuardMsg get() = if (isEn) "Complete all subtasks first!" else "Спочатку виконай усі підзадачі!"
+    val completeConfirmTitle get() = if (isEn) "Complete task?" else "Завершити задачу?"
+    val completeConfirmSub get() = if (isEn) "This task has no subtasks. Mark it as Done?" else "У задачі немає підзадач. Позначити її як «Готово»?"
+    val completeBtn get() = if (isEn) "Done" else "Готово"
+    val reopenBtn get() = if (isEn) "Reopen" else "Повернути"
+    val movedToDone get() = if (isEn) "Moved to Done!" else "Переміщено в «Готово»!"
+    val movedBack get() = if (isEn) "Moved back to Doing" else "Повернуто в «В роботі»"
+    val undoBtn get() = if (isEn) "Undo" else "Скасувати"
+    val statsTitle get() = if (isEn) "Progress" else "Прогрес"
+    val statsFocus get() = if (isEn) "Focus" else "Фокус"
+    val statsOverdue get() = if (isEn) "Overdue" else "Прострочено"
+    val statsToday get() = if (isEn) "Today" else "Сьогодні"
+    val statsHigh get() = if (isEn) "High" else "Високий"
+    val statsByStatus get() = if (isEn) "By status" else "По статусах"
+    val statsByGroup get() = if (isEn) "By group" else "По групах"
+    val statsTasksDone get() = if (isEn) "Tasks done" else "Завершено задач"
+    val statsStepsDone get() = if (isEn) "Steps done" else "Виконано кроків"
+    val todayLbl get() = if (isEn) "Today" else "Сьогодні"
+    val tomorrowLbl get() = if (isEn) "Tomorrow" else "Завтра"
+    val overdueLbl get() = if (isEn) "Overdue" else "Прострочено"
 
     val months get() = if (isEn)
         listOf("January","February","March","April","May","June","July","August","September","October","November","December")

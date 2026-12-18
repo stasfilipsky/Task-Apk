@@ -15,12 +15,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class UndoStatusAction(
+    val id: Long,
+    val taskId: String,
+    val prevStatus: String,
+    val message: String
+)
+
 class TaskViewModel(application: Application) : AndroidViewModel(application) {
     val storage = StorageManager(application)
     private val appCtx: Context = application.applicationContext
 
     private val _tasks = MutableStateFlow(storage.loadTasks())
     val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
+
+    private val _knownGroups = MutableStateFlow(
+        (storage.loadKnownGroups() + _tasks.value.map { it.displayGroup() }).distinct()
+    )
+    val knownGroups: StateFlow<List<String>> = _knownGroups.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -37,11 +49,20 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     private val _groupBy = MutableStateFlow(storage.groupBy)
     val groupBy: StateFlow<Boolean> = _groupBy.asStateFlow()
 
+    private val _filter = MutableStateFlow(storage.lastFilter)
+    val filter: StateFlow<String> = _filter.asStateFlow()
+
     private val _openTaskId = MutableStateFlow<String?>(null)
     val openTaskId: StateFlow<String?> = _openTaskId.asStateFlow()
 
+    private val _statsOpen = MutableStateFlow(false)
+    val statsOpen: StateFlow<Boolean> = _statsOpen.asStateFlow()
+
     private val _toast = MutableStateFlow<Pair<Long, String>?>(null)
     val toast: StateFlow<Pair<Long, String>?> = _toast.asStateFlow()
+
+    private val _undoAction = MutableStateFlow<UndoStatusAction?>(null)
+    val undoAction: StateFlow<UndoStatusAction?> = _undoAction.asStateFlow()
 
     init {
         ReminderManager.reconcileAll(appCtx, _tasks.value)
@@ -60,8 +81,25 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         _toast.value = null
     }
 
+    fun clearUndo() {
+        _undoAction.value = null
+    }
+
+    fun setFilter(next: String) {
+        _filter.value = next
+        if (next in StorageManager.MAIN_FILTERS) {
+            storage.lastFilter = next
+        }
+    }
+
     fun openTask(taskId: String?) {
+        if (taskId != null) _statsOpen.value = false
         _openTaskId.value = taskId
+    }
+
+    fun openStats(open: Boolean) {
+        if (open) _openTaskId.value = null
+        _statsOpen.value = open
     }
 
     fun setDarkMode(dark: Boolean) {
@@ -80,6 +118,14 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         _groupBy.value = next
     }
 
+    fun ensureGroup(groupName: String) {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return
+        val merged = (_knownGroups.value + clean).distinct()
+        _knownGroups.value = merged
+        storage.saveKnownGroups(merged)
+    }
+
     fun saveSettings(url: String, token: String, dark: Boolean, newLang: String) {
         storage.apiUrl = url
         storage.token = token
@@ -92,6 +138,11 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     private fun commitLocal(list: List<TaskItem>) {
         _tasks.value = list
         storage.saveTasks(list)
+        val mergedGroups = (_knownGroups.value + list.map { it.displayGroup() }).distinct()
+        if (mergedGroups != _knownGroups.value) {
+            _knownGroups.value = mergedGroups
+            storage.saveKnownGroups(mergedGroups)
+        }
         ReminderManager.reconcileAll(appCtx, list)
         WidgetUpdater.refreshAll(appCtx)
     }
@@ -106,7 +157,6 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncing.value = true
             try {
-                // Flush pending offline mutations
                 val queue = storage.loadQueue()
                 for (q in queue) {
                     val act = q.optString("action")
@@ -154,13 +204,15 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createTask(title: String, project: String, group: String, priority: String, due: String) {
+        val cleanGroup = group.trim()
+        if (cleanGroup.isNotEmpty()) ensureGroup(cleanGroup)
         val id = "t_${System.currentTimeMillis()}"
         val item = TaskItem(
             id = id,
             title = title.trim(),
             project = project.trim().ifEmpty { "Робота" },
-            group = group.trim(),
-            status = "До виконання",
+            group = cleanGroup,
+            status = "В планах",
             priority = priority,
             due = due.trim(),
             remindAt = "",
@@ -171,14 +223,52 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         showToast(if (_isOffline.value) s().offlineSaved else s().createdToast)
     }
 
-    fun updateTask(updated: TaskItem, closeAfter: Boolean = false) {
-        val next = _tasks.value.map { if (it.id == updated.id) updated else it }
+    fun updateTask(updated: TaskItem, closeAfter: Boolean = false): Boolean {
+        val norm = updated.copy(status = normalizeKaizenStatus(updated.status))
+        if (norm.status == "Готово" && norm.hasIncompleteSubtasks()) {
+            showToast(s().doneGuardMsg)
+            return false
+        }
+        val next = _tasks.value.map { if (it.id == norm.id) norm else it }
         commitLocal(next)
-        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", norm.toJson()) })
         if (closeAfter) {
             _openTaskId.value = null
             showToast(if (_isOffline.value) s().offlineSaved else s().savedToast)
         }
+        return true
+    }
+
+    fun moveTaskToStatus(taskId: String, newStatus: String, showUndo: Boolean = true): Boolean {
+        val current = _tasks.value.find { it.id == taskId } ?: return false
+        val norm = normalizeKaizenStatus(newStatus)
+        if (current.status == norm) return true
+        if (norm == "Готово" && current.hasIncompleteSubtasks()) {
+            showToast(s().doneGuardMsg)
+            return false
+        }
+        val prev = current.status
+        val updated = current.copy(status = norm)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
+        if (showUndo) {
+            val msg = when (norm) {
+                "Готово" -> s().movedToDone
+                "В роботі" -> if (prev == "Готово") s().movedBack else "→ В роботі"
+                else -> "→ $norm"
+            }
+            _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prev, msg)
+        }
+        return true
+    }
+
+    fun undoLastStatus() {
+        val act = _undoAction.value ?: return
+        _undoAction.value = null
+        val current = _tasks.value.find { it.id == act.taskId } ?: return
+        val restored = current.copy(status = act.prevStatus)
+        commitLocal(_tasks.value.map { if (it.id == act.taskId) restored else it })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", restored.toJson()) })
     }
 
     fun deleteTask(taskId: String) {
@@ -192,14 +282,26 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSubtask(taskId: String, subId: String) {
         val current = _tasks.value.find { it.id == taskId } ?: return
+        val prevStatus = current.status
         val newSubs = current.subtasks.map {
             if (it.id == subId) it.copy(done = !it.done) else it
         }
         val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
-        val newStatus = if (allDone && storage.autoComplete) "Готово" else current.status
+        val newStatus = when {
+            allDone && storage.autoComplete && current.status != "Архів" -> "Готово"
+            !allDone && current.status == "Готово" -> "В роботі"
+            else -> current.status
+        }
         val updated = current.copy(subtasks = newSubs, status = newStatus)
         val toggledSub = newSubs.find { it.id == subId }
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        if (newStatus != prevStatus) {
+            if (newStatus == "Готово") {
+                _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedToDone)
+            } else if (prevStatus == "Готово" && newStatus == "В роботі") {
+                _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedBack)
+            }
+        }
         if (toggledSub != null) {
             pushOrQueue("toggleSubtask", JSONObject().apply {
                 put("subtaskId", subId)
@@ -214,9 +316,34 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) return
         val current = _tasks.value.find { it.id == taskId } ?: return
         val newSub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, clean, false)
-        val updated = current.copy(subtasks = current.subtasks + newSub)
+        val newStatus = if (current.status == "Готово") "В роботі" else current.status
+        val updated = current.copy(subtasks = current.subtasks + newSub, status = newStatus)
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         pushOrQueue("saveSubtask", JSONObject().apply { put("subtask", newSub.toJson()) })
+    }
+
+    fun editSubtask(taskId: String, subId: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) return
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val newSubs = current.subtasks.map { if (it.id == subId) it.copy(text = clean) else it }
+        val edited = newSubs.find { it.id == subId } ?: return
+        val updated = current.copy(subtasks = newSubs)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveSubtask", JSONObject().apply { put("subtask", edited.toJson()) })
+    }
+
+    fun moveSubtask(taskId: String, subId: String, delta: Int) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val list = current.subtasks.toMutableList()
+        val idx = list.indexOfFirst { it.id == subId }
+        val target = idx + delta
+        if (idx < 0 || target !in list.indices) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        val updated = current.copy(subtasks = list)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
     }
 
     fun deleteSubtask(taskId: String, subId: String) {

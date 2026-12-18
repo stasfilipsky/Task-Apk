@@ -3,6 +3,17 @@ package com.tasktracker.app
 import org.json.JSONArray
 import org.json.JSONObject
 
+fun normalizeKaizenStatus(raw: String?): String {
+    val clean = raw?.trim().orEmpty()
+    return when (clean) {
+        "В роботі" -> "В роботі"
+        "Готово" -> "Готово"
+        "Архів" -> "Архів"
+        "В планах", "До виконання", "На паузі", "" -> "В планах"
+        else -> "В планах"
+    }
+}
+
 data class SubtaskItem(
     val id: String,
     val taskId: String,
@@ -107,6 +118,8 @@ data class TaskItem(
         return ((done.toFloat() / subtasks.size) * 100).toInt()
     }
 
+    fun hasIncompleteSubtasks(): Boolean = subtasks.isNotEmpty() && subtasks.any { !it.done }
+
     fun displayGroup(noGroupLabel: String = "Без групи"): String =
         group.trim().ifEmpty { noGroupLabel }
 
@@ -139,7 +152,7 @@ data class TaskItem(
                 title = obj.optString("title"),
                 project = obj.optString("project", "Робота"),
                 group = obj.optString("group", ""),
-                status = obj.optString("status", "До виконання"),
+                status = normalizeKaizenStatus(obj.optString("status", "В планах")),
                 priority = obj.optString("priority", "Середній"),
                 due = obj.optString("due"),
                 remindAt = rem,
