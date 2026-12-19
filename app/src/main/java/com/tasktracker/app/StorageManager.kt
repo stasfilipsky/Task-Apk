@@ -322,11 +322,83 @@ class StorageManager(context: Context) {
         if (map.remove(taskId) != null) saveStringMap("kaizendo_last_remind_at", map)
     }
 
+    var autoArchiveDays: Int
+        get() = prefs.getInt("kaizendo_auto_archive_days", 0)
+        set(value) = prefs.edit().putInt("kaizendo_auto_archive_days", value.coerceAtLeast(0)).apply()
+
+    fun getDoneAt(taskId: String): Long = loadLongMap("kaizendo_done_at")[taskId] ?: 0L
+
+    fun setDoneAt(taskId: String, tsMillis: Long) {
+        val map = loadLongMap("kaizendo_done_at")
+        map[taskId] = tsMillis
+        saveLongMap("kaizendo_done_at", map)
+    }
+
+    fun clearDoneAt(taskId: String) {
+        val map = loadLongMap("kaizendo_done_at")
+        if (map.remove(taskId) != null) saveLongMap("kaizendo_done_at", map)
+    }
+
+    fun loadCompletionHistory(): MutableMap<String, Int> {
+        val raw = prefs.getString("kaizendo_completion_history", null) ?: return mutableMapOf()
+        return try {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, Int>()
+            obj.keys().forEach { k -> map[k] = obj.optInt(k, 0) }
+            map
+        } catch (_: Throwable) {
+            mutableMapOf()
+        }
+    }
+
+    fun recordCompletionToday(delta: Int = 1) {
+        if (delta == 0) return
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val map = loadCompletionHistory()
+        val next = ((map[day] ?: 0) + delta).coerceAtLeast(0)
+        if (next == 0) map.remove(day) else map[day] = next
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString("kaizendo_completion_history", obj.toString()).apply()
+    }
+
+    fun clearCachedTasksOnly() {
+        prefs.edit()
+            .remove("cached_tasks")
+            .remove("kaizendo_task_order")
+            .remove("kaizendo_collapsed_groups")
+            .remove("kaizendo_last_filter")
+            .remove("last_crash_log")
+            .commit()
+    }
+
     var lastCrashLog: String
         get() = prefs.getString("last_crash_log", "") ?: ""
         set(value) { prefs.edit().putString("last_crash_log", value).commit() }
 
     companion object {
+        const val CRASH_FILE_NAME = "kaizendo_last_crash.txt"
+
+        fun writeCrashFile(context: Context, text: String) {
+            try {
+                java.io.File(context.filesDir, CRASH_FILE_NAME).writeText(text.take(3500))
+            } catch (_: Throwable) {}
+        }
+
+        fun readCrashFile(context: Context): String {
+            return try {
+                val f = java.io.File(context.filesDir, CRASH_FILE_NAME)
+                if (f.exists()) f.readText() else ""
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        fun clearCrashFile(context: Context) {
+            try {
+                java.io.File(context.filesDir, CRASH_FILE_NAME).delete()
+            } catch (_: Throwable) {}
+        }
         val MAIN_FILTERS = setOf("all", "planned", "in_progress", "done")
     }
 }

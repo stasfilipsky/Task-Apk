@@ -92,17 +92,29 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenNew = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         val appCtxForCrash = applicationContext
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
                 val sw = java.io.StringWriter()
                 e.printStackTrace(java.io.PrintWriter(sw))
-                StorageManager(appCtxForCrash).lastCrashLog = sw.toString().take(2000)
+                val txt = sw.toString().take(3500)
+                StorageManager.writeCrashFile(appCtxForCrash, txt)
+                StorageManager(appCtxForCrash).lastCrashLog = txt.take(2000)
             } catch (_: Throwable) {}
             prevHandler?.uncaughtException(t, e)
         }
         super.onCreate(savedInstanceState)
+
+        // Native Safe-Mode Crash Screen: runs BEFORE TaskViewModel & Compose!
+        val crashDump = StorageManager.readCrashFile(this).ifBlank {
+            try { StorageManager(this).lastCrashLog } catch (_: Throwable) { "" }
+        }
+        if (crashDump.isNotBlank()) {
+            showNativeCrashScreen(crashDump)
+            return
+        }
+
         handleIntent(intent)
 
         setContent {
@@ -158,6 +170,68 @@ class MainActivity : ComponentActivity() {
             pendingOpenNew.value = true
         }
     }
+
+    private fun showNativeCrashScreen(crashText: String) {
+        val pad = (18 * resources.displayMetrics.density).toInt()
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(android.graphics.Color.parseColor("#0B1120"))
+            setPadding(pad, pad * 2, pad, pad)
+        }
+        val title = android.widget.TextView(this).apply {
+            text = "KaizenDO — Лог попередньої помилки"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 18f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 0, 0, pad / 2)
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            setBackgroundColor(android.graphics.Color.parseColor("#0F172A"))
+            setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+        }
+        val body = android.widget.TextView(this).apply {
+            text = crashText
+            setTextColor(android.graphics.Color.parseColor("#FCA5A5"))
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        scroll.addView(body)
+
+        val btnCopy = android.widget.Button(this).apply {
+            text = "Скопіювати лог"
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("KaizenDO Crash", crashText))
+                android.widget.Toast.makeText(this@MainActivity, "Скопійовано", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        val btnRetry = android.widget.Button(this).apply {
+            text = "Спробувати запустити"
+            setOnClickListener {
+                StorageManager.clearCrashFile(this@MainActivity)
+                try { StorageManager(this@MainActivity).lastCrashLog = "" } catch (_: Throwable) {}
+                recreate()
+            }
+        }
+        val btnClear = android.widget.Button(this).apply {
+            text = "Очистити локальний кеш і запустити"
+            setOnClickListener {
+                StorageManager.clearCrashFile(this@MainActivity)
+                try { StorageManager(this@MainActivity).clearCachedTasksOnly() } catch (_: Throwable) {}
+                recreate()
+            }
+        }
+        root.addView(title)
+        root.addView(scroll)
+        root.addView(btnCopy)
+        root.addView(btnRetry)
+        root.addView(btnClear)
+        setContentView(root)
+    }
 }
 
 @Composable
@@ -177,6 +251,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     val toast by vm.toast.collectAsState()
     val undoAction by vm.undoAction.collectAsState()
     val celebrateEvent by vm.celebrateEvent.collectAsState()
+    val completionHistory by vm.completionHistory.collectAsState()
+    val autoArchiveDays by vm.autoArchiveDays.collectAsState()
 
     val pal = kaizenPalette(darkMode)
     val s = KaizenStrings(lang)
@@ -290,9 +366,15 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                     ProgressStatsScreen(
                         tasks = tasks,
                         knownGroups = knownGroups,
+                        completionHistory = completionHistory,
+                        autoArchiveDays = autoArchiveDays,
                         pal = pal,
                         s = s,
-                        onBack = { vm.openStats(false) }
+                        onBack = { vm.openStats(false) },
+                        onSetAutoArchiveDays = { vm.setAutoArchiveDays(it) },
+                        onArchiveAllDone = { vm.archiveAllDone() },
+                        onOpenTask = { tid -> openLightboxIdx = -1; vm.openTask(tid) },
+                        onRestoreTask = { tid -> vm.restoreFromArchive(tid) }
                     )
                 }
                 key.startsWith("detail:") && openTask != null -> {
@@ -343,7 +425,10 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         },
                         onOpenTask = { openLightboxIdx = -1; vm.openTask(it) },
                         onOpenTaskPhoto = { tid -> openLightboxIdx = 0; vm.openTask(tid) },
-                        onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) },
+                        onToggleSub = { tid, sid, deferMove -> vm.toggleSubtask(tid, sid, deferStatusMove = deferMove) },
+                        onAddSubtaskInline = { tid, txt -> vm.addSubtask(tid, txt) },
+                        onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },
+                        onFlushDeferredDone = { ids -> vm.flushDeferredDoneTasks(ids) },
                         onQuickToggleDone = { t ->
                             if (t.status == TaskStatus.DONE.serverValue) {
                                 vm.moveTaskToStatus(t.id, TaskStatus.IN_PROGRESS.serverValue, showUndo = true)
@@ -458,9 +543,10 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                 initialToken = vm.storage.token,
                 initialDark = darkMode,
                 initialLang = lang,
+                initialAutoArchiveDays = autoArchiveDays,
                 onDismiss = { showSettingsDialog = false },
-                onSave = { url, tok, dk, lg ->
-                    vm.saveSettings(url, tok, dk, lg)
+                onSave = { url, tok, dk, lg, archDays ->
+                    vm.saveSettings(url, tok, dk, lg, archDays)
                     showSettingsDialog = false
                 }
             )
@@ -495,45 +581,6 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         // Confetti / Salute Celebration Overlay
         celebrateEvent?.let { seed ->
             ConfettiOverlay(seed = seed)
-        }
-
-        // Diagnostic Crash Log Dialog (only if previous launch hit an uncaught error)
-        var crashLogText by remember { mutableStateOf(vm.storage.lastCrashLog) }
-        if (crashLogText.isNotBlank()) {
-            val clipCtx = LocalContext.current
-            AlertDialog(
-                onDismissRequest = {
-                    vm.storage.lastCrashLog = ""
-                    crashLogText = ""
-                },
-                title = { Text(if (s.isEn) "Previous crash log" else "Лог попередньої помилки", fontWeight = FontWeight.Bold) },
-                text = {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF0F172A))
-                            .padding(10.dp)
-                    ) {
-                        Text(crashLogText, color = Color(0xFFFCA5A5), fontSize = 10.sp)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val cm = clipCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("KaizenDO Crash", crashLogText))
-                        vm.showToast(if (s.isEn) "Copied" else "Скопійовано")
-                    }) { Text(if (s.isEn) "Copy" else "Скопіювати") }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        vm.storage.lastCrashLog = ""
-                        crashLogText = ""
-                    }) { Text(if (s.isEn) "Close" else "Закрити") }
-                }
-            )
         }
 
         // Clean Animated Splash Screen Overlay

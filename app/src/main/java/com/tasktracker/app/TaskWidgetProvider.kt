@@ -50,8 +50,7 @@ class TaskWidgetProvider : AppWidgetProvider() {
             val s = KaizenStrings(storage.lang)
             val tasks = storage.loadTasks()
             val active = tasks.filter { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue }
-            val allSubs = tasks.flatMap { it.subtasks }
-            val totalPct = if (allSubs.isEmpty()) 0 else ((allSubs.count { it.done }.toFloat() / allSubs.size) * 100).toInt()
+            val totalPct = computeGlobalProgress(tasks).pct
             val rowIds = listOf(R.id.widget_task_1, R.id.widget_task_2, R.id.widget_task_3)
 
             for (id in ids) {
@@ -89,15 +88,14 @@ class ProgressWidgetProvider : AppWidgetProvider() {
             val storage = StorageManager(context)
             val s = KaizenStrings(storage.lang)
             val tasks = storage.loadTasks()
-            val allSubs = tasks.flatMap { it.subtasks }
-            val done = allSubs.count { it.done }
-            val totalPct = if (allSubs.isEmpty()) 0 else ((done.toFloat() / allSubs.size) * 100).toInt()
+            val gp = computeGlobalProgress(tasks)
+            val totalPct = gp.pct
 
             for (id in ids) {
                 val rv = RemoteViews(context.packageName, R.layout.widget_progress)
                 rv.setTextViewText(R.id.wp_pct, "$totalPct%")
                 rv.setProgressBar(R.id.wp_bar, 100, totalPct, false)
-                rv.setTextViewText(R.id.wp_sub, s.subtasksCount(done, allSubs.size))
+                rv.setTextViewText(R.id.wp_sub, s.subtasksCount(gp.doneSteps, gp.totalSteps))
                 rv.setOnClickPendingIntent(R.id.wp_root, WidgetUpdater.openAppPendingIntent(context, 40))
                 mgr.updateAppWidget(id, rv)
             }

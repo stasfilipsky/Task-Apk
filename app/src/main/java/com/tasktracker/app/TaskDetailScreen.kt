@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.geometry.Offset
@@ -88,6 +90,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 @OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TaskDetailScreen(
     task: TaskItem,
@@ -710,7 +713,13 @@ internal fun TaskDetailScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val subBringIntoView = remember { BringIntoViewRequester() }
+                    val subScrollScope = rememberCoroutineScope()
+                    Row(
+                        modifier = Modifier.bringIntoViewRequester(subBringIntoView),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedTextField(
                             value = newSub,
                             onValueChange = { newSub = it },
@@ -724,6 +733,10 @@ internal fun TaskDetailScreen(
                                 if (newSub.isNotBlank()) {
                                     onAddSub(newSub)
                                     newSub = ""
+                                    subScrollScope.launch {
+                                        delay(90)
+                                        subBringIntoView.bringIntoView()
+                                    }
                                 }
                             }),
                             modifier = Modifier.weight(1f),
@@ -746,6 +759,10 @@ internal fun TaskDetailScreen(
                                     if (newSub.isNotBlank()) {
                                         onAddSub(newSub)
                                         newSub = ""
+                                        subScrollScope.launch {
+                                            delay(90)
+                                            subBringIntoView.bringIntoView()
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center

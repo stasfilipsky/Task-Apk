@@ -111,7 +111,10 @@ internal fun MainTasksScreen(
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
     onOpenTaskPhoto: (String) -> Unit = {},
-    onToggleSub: (String, String) -> Unit,
+    onToggleSub: (String, String, Boolean) -> Unit,
+    onAddSubtaskInline: (String, String) -> Unit = { _, _ -> },
+    onUpdateDue: (String, String) -> Unit = { _, _ -> },
+    onFlushDeferredDone: (Collection<String>) -> Unit = {},
     onQuickToggleDone: (TaskItem) -> Unit,
     onDropToStatus: (String, String) -> Unit,
     onDropToGroup: (String, String) -> Unit,
@@ -122,6 +125,13 @@ internal fun MainTasksScreen(
     val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
     var search by remember { mutableStateOf("") }
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
+    val heldDoneTaskIds = remember { mutableStateMapOf<String, Boolean>() }
+    var prevFilterForDone by remember { mutableStateOf(filter) }
+    var quickDateTask by remember { mutableStateOf<TaskItem?>(null) }
+    var quickLinksTask by remember { mutableStateOf<TaskItem?>(null) }
+    var dragVelX by remember { mutableStateOf(0f) }
+    var groupDragVelX by remember { mutableStateOf(0f) }
+    val ctxMain = LocalContext.current
     val scope = rememberCoroutineScope()
 
     // Native long-press drag-and-drop state (tasks + groups + portal-vortex + tabs hit-zone priority)
@@ -240,6 +250,7 @@ internal fun MainTasksScreen(
         val hg = hoveredGroup
         val releasePos = dragPosInRoot
         draggedTask = null
+        dragVelX = 0f
         if (dt != null) {
             when {
                 hs != null -> {
@@ -303,6 +314,7 @@ internal fun MainTasksScreen(
         val dg = draggedGroupName
         val hr = hoveredReorderGroup
         draggedGroupName = null
+        groupDragVelX = 0f
         if (dg != null && hr != null && hr.first != dg) {
             onReorderGroups(dg, hr.first, hr.second)
         }
@@ -320,6 +332,11 @@ internal fun MainTasksScreen(
     }
 
     LaunchedEffect(filter) {
+        if (prevFilterForDone == "done" && filter != "done" && heldDoneTaskIds.isNotEmpty()) {
+            onFlushDeferredDone(heldDoneTaskIds.keys.toList())
+            heldDoneTaskIds.clear()
+        }
+        prevFilterForDone = filter
         val idx = tabOrder.indexOf(filter)
         if (idx >= 0 && pagerState.currentPage != idx) {
             pagerState.animateScrollToPage(
@@ -330,9 +347,11 @@ internal fun MainTasksScreen(
     }
 
     val allSubs = remember(tasks) { tasks.flatMap { it.subtasks } }
-    val doneSubs = remember(allSubs) { allSubs.count { it.done } }
-    val totalPct = if (allSubs.isEmpty()) 0 else ((doneSubs.toFloat() / allSubs.size) * 100).toInt()
-    val activeCount = remember(tasks) { tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue } }
+    val gp = remember(tasks) { computeGlobalProgress(tasks) }
+    val doneSubs = gp.doneSteps
+    val totalSteps = gp.totalSteps
+    val totalPct = gp.pct
+    val activeCount = gp.activeTasks
 
     val spinTrans = rememberInfiniteTransition(label = "sync_spin")
     val spinAngle by spinTrans.animateFloat(
@@ -390,34 +409,7 @@ internal fun MainTasksScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                if (isArchive) onFilterChange(tabOrder[pagerState.currentPage])
-                                else onFilterChange("archive")
-                            },
-                            modifier = Modifier
-                                .onGloballyPositioned { coords -> statusDropBounds["archive"] = coords.boundsInRoot() }
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    when {
-                                        hoveredStatus == "archive" -> pal.indigo.copy(alpha = 0.38f)
-                                        isArchive -> pal.indigo.copy(alpha = 0.2f)
-                                        else -> Color.Transparent
-                                    }
-                                )
-                                .border(
-                                    width = if (hoveredStatus == "archive") 1.5.dp else 0.dp,
-                                    color = if (hoveredStatus == "archive") pal.indigoLight else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                        ) {
-                            Icon(
-                                Icons.Rounded.Archive,
-                                contentDescription = s.fArchive,
-                                tint = if (isArchive) pal.indigoLight else pal.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+
                         IconButton(onClick = onToggleGroupBy) {
                             Icon(
                                 Icons.Rounded.FolderCopy,
@@ -450,7 +442,7 @@ internal fun MainTasksScreen(
                             t.due.length >= 10 && t.due.take(10) < todayStr
                     }
                 }
-                val isAllDoneHero = allSubs.isNotEmpty() && totalPct == 100 && activeCount == 0
+                val isAllDoneHero = gp.isAllDone
                 val heroInf = rememberInfiniteTransition(label = "hero_fx")
                 val zeroBreatheScale by heroInf.animateFloat(
                     initialValue = 1f,
@@ -582,17 +574,33 @@ internal fun MainTasksScreen(
                             }
                         }
                         Text(
-                            s.ofSubtasks(doneSubs, allSubs.size),
+                            s.ofSubtasks(doneSubs, totalSteps),
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
-                        Text(
-                            if (isAllDoneHero) (if (s.isEn) "Clean slate · Stats ›" else "Усі задачі закрито · Статистика ›")
-                            else s.activeTasks(activeCount) + "  ›",
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.20f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (isAllDoneHero) (if (s.isEn) "All ${gp.totalTasks} tasks done" else "Усі ${gp.totalTasks} задачі готові")
+                                    else (if (s.isEn) "Tasks: ${gp.doneTasks}/${gp.totalTasks} · Left: $activeCount" else "Задач: ${gp.doneTasks}/${gp.totalTasks} · Лишилось: $activeCount"),
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                if (s.isEn) "Stats ›" else "Прогрес ›",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     Box(modifier = Modifier.size(58.dp), contentAlignment = Alignment.Center) {
                         androidx.compose.foundation.Canvas(modifier = Modifier.size(58.dp)) {
@@ -772,7 +780,10 @@ internal fun MainTasksScreen(
                     onOpenNew = onOpenNew,
                     onOpenTask = onOpenTask,
                     onOpenTaskPhoto = onOpenTaskPhoto,
-                    onToggleSub = onToggleSub,
+                    onOpenTaskDate = { quickDateTask = it },
+                    onOpenTaskLinks = { quickLinksTask = it },
+                    onToggleSub = { tid, sid -> onToggleSub(tid, sid, false) },
+                    onAddSubtaskInline = onAddSubtaskInline,
                     onQuickToggleDone = onQuickToggleDone,
                     draggingTaskId = draggedTask?.id,
                     dragPosInRoot = dragPosInRoot,
@@ -790,6 +801,7 @@ internal fun MainTasksScreen(
                     },
                     onDragMove = { delta ->
                         dragPosInRoot += delta
+                        dragVelX = delta.x.coerceIn(-22f, 22f)
                     },
                     onDragEnd = { finishDrag() },
                     onDragCancel = { draggedTask = null },
@@ -799,6 +811,7 @@ internal fun MainTasksScreen(
                     },
                     onGroupDragMove = { delta ->
                         groupDragPosInRoot += delta
+                        groupDragVelX = delta.x.coerceIn(-22f, 22f)
                     },
                     onGroupDragEnd = { finishGroupDrag() },
                     onGroupDragCancel = { draggedGroupName = null }
@@ -824,7 +837,14 @@ internal fun MainTasksScreen(
                         onOpenNew = onOpenNew,
                         onOpenTask = onOpenTask,
                         onOpenTaskPhoto = onOpenTaskPhoto,
-                        onToggleSub = onToggleSub,
+                        onOpenTaskDate = { quickDateTask = it },
+                        onOpenTaskLinks = { quickLinksTask = it },
+                        onToggleSub = { tid, sid ->
+                            val isDoneTab = tabOrder[pageIdx] == "done"
+                            if (isDoneTab) heldDoneTaskIds[tid] = true
+                            onToggleSub(tid, sid, isDoneTab)
+                        },
+                        onAddSubtaskInline = onAddSubtaskInline,
                         onQuickToggleDone = onQuickToggleDone,
                         draggingTaskId = draggedTask?.id,
                         dragPosInRoot = dragPosInRoot,
@@ -842,6 +862,7 @@ internal fun MainTasksScreen(
                         },
                         onDragMove = { delta ->
                             dragPosInRoot += delta
+                            dragVelX = delta.x.coerceIn(-22f, 22f)
                         },
                         onDragEnd = { finishDrag() },
                         onDragCancel = { draggedTask = null },
@@ -851,6 +872,7 @@ internal fun MainTasksScreen(
                         },
                         onGroupDragMove = { delta ->
                             groupDragPosInRoot += delta
+                            groupDragVelX = delta.x.coerceIn(-22f, 22f)
                         },
                         onGroupDragEnd = { finishGroupDrag() },
                         onGroupDragCancel = { draggedGroupName = null }
@@ -864,9 +886,14 @@ internal fun MainTasksScreen(
             var ghostSize by remember { mutableStateOf(IntSize.Zero) }
             val overTab = hoveredStatus != null || isOverTabsBar
             val ghostScale by animateFloatAsState(
-                targetValue = if (overTab) 0.62f else 0.9f,
-                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                targetValue = if (overTab) 0.62f else 0.96f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
                 label = "ghostScale"
+            )
+            val ghostTilt by animateFloatAsState(
+                targetValue = if (overTab) 0f else (dragVelX * 0.25f).coerceIn(-5f, 5f),
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessLow),
+                label = "ghostTilt"
             )
             val liftPx = with(density) { (if (overTab) 46.dp else 32.dp).toPx() }
             Box(
@@ -881,8 +908,9 @@ internal fun MainTasksScreen(
                     .graphicsLayer {
                         scaleX = ghostScale
                         scaleY = ghostScale
-                        alpha = if (overTab) 0.92f else 0.96f
-                        shadowElevation = 22f
+                        rotationZ = ghostTilt
+                        alpha = if (overTab) 0.94f else 0.98f
+                        shadowElevation = 28f
                     }
                     .width(248.dp)
                     .clip(RoundedCornerShape(18.dp))
@@ -992,7 +1020,13 @@ internal fun MainTasksScreen(
                             (groupDragPosInRoot.y - pillSize.height - with(density) { 26.dp.toPx() }).roundToInt()
                         )
                     }
-                    .graphicsLayer { shadowElevation = 18f }
+                    .graphicsLayer {
+                        val gt = (groupDragVelX * 0.22f).coerceIn(-4f, 4f)
+                        rotationZ = gt
+                        scaleX = 1.04f
+                        scaleY = 1.04f
+                        shadowElevation = 24f
+                    }
                     .clip(RoundedCornerShape(12.dp))
                     .background(pal.card)
                     .border(1.5.dp, pal.indigoLight, RoundedCornerShape(12.dp))
@@ -1001,6 +1035,76 @@ internal fun MainTasksScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.DragIndicator, null, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
                     Text(dg.uppercase(), color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                }
+            }
+        }
+
+        // Quick Date Picker Popup (from clicking task date badge)
+        quickDateTask?.let { dt ->
+            KaizenDateTimeDialog(
+                title = if (s.isEn) "Change date" else "Змінити дату",
+                initialValue = dt.due,
+                dateOnly = true,
+                pal = pal,
+                s = s,
+                onDismiss = { quickDateTask = null },
+                onConfirm = { newDue ->
+                    onUpdateDue(dt.id, newDue)
+                    quickDateTask = null
+                }
+            )
+        }
+
+        // Quick Links Popup (from clicking task links badge)
+        quickLinksTask?.let { lt ->
+            Dialog(onDismissRequest = { quickLinksTask = null }) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.card)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            if (s.isEn) "Links · ${lt.title}" else "Вкладення · ${lt.title}",
+                            color = pal.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { quickLinksTask = null }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    lt.links.forEach { link ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(pal.bg.copy(alpha = 0.6f))
+                                .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    try {
+                                        val u = link.url.trim()
+                                        val fixed = if (u.startsWith("http://") || u.startsWith("https://")) u else "https://$u"
+                                        ctxMain.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fixed)))
+                                    } catch (_: Exception) {}
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Link, null, tint = pal.sky, modifier = Modifier.size(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(link.label.ifBlank { link.url }, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (link.label.isNotBlank()) {
+                                    Text(link.url, color = pal.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Icon(Icons.Rounded.OpenInNew, null, tint = pal.indigoLight, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
             }
         }
@@ -1041,7 +1145,10 @@ private fun TaskFilterPage(
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
     onOpenTaskPhoto: (String) -> Unit,
+    onOpenTaskDate: (TaskItem) -> Unit,
+    onOpenTaskLinks: (TaskItem) -> Unit,
     onToggleSub: (String, String) -> Unit,
+    onAddSubtaskInline: (String, String) -> Unit,
     onQuickToggleDone: (TaskItem) -> Unit,
     draggingTaskId: String?,
     dragPosInRoot: Offset,
@@ -1182,14 +1289,11 @@ private fun TaskFilterPage(
                             .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (insertGrpBefore) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(pal.indigoLight)
-                            )
+                        val topGrpGap by animateDpAsState(if (insertGrpBefore) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "grpTopGap")
+                        if (topGrpGap > 0.dp) {
+                            Box(Modifier.fillMaxWidth().height(topGrpGap), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -1286,15 +1390,11 @@ private fun TaskFilterPage(
                                                 .fillMaxWidth()
                                                 .onGloballyPositioned { coords -> onTaskBounds(t.id, coords.boundsInRoot()) }
                                         ) {
-                                            if (insertBeforeHere) {
-                                                Box(
-                                                    Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(bottom = 4.dp)
-                                                        .height(3.dp)
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(pal.indigoLight)
-                                                )
+                                            val topGap by animateDpAsState(if (insertBeforeHere) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "tTopGap")
+                                            if (topGap > 0.dp) {
+                                                Box(Modifier.fillMaxWidth().height(topGap), contentAlignment = Alignment.Center) {
+                                                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
+                                                }
                                             }
                                             TaskCardItem(
                                                 task = t,
@@ -1303,8 +1403,11 @@ private fun TaskFilterPage(
                                                 s = s,
                                                 onOpen = { onOpenTask(t.id) },
                                                 onOpenPhoto = { onOpenTaskPhoto(t.id) },
+                                                onOpenDate = { onOpenTaskDate(t) },
+                                                onOpenLinks = { onOpenTaskLinks(t) },
                                                 onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                                                 onToggleSub = { sid -> onToggleSub(t.id, sid) },
+                                                onAddSubInline = { txt -> onAddSubtaskInline(t.id, txt) },
                                                 onQuickToggleDone = { onQuickToggleDone(t) },
                                                 isDragging = draggingTaskId == t.id,
                                                 onDragStart = { rootPos -> onDragStart(t, rootPos) },
@@ -1312,29 +1415,22 @@ private fun TaskFilterPage(
                                                 onDragEnd = onDragEnd,
                                                 onDragCancel = onDragCancel
                                             )
-                                            if (insertAfterHere) {
-                                                Box(
-                                                    Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(top = 4.dp)
-                                                        .height(3.dp)
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(pal.indigoLight)
-                                                )
+                                            val botGap by animateDpAsState(if (insertAfterHere) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "tBotGap")
+                                            if (botGap > 0.dp) {
+                                                Box(Modifier.fillMaxWidth().height(botGap), contentAlignment = Alignment.Center) {
+                                                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                        if (insertGrpAfter) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(pal.indigoLight)
-                            )
+                        val botGrpGap by animateDpAsState(if (insertGrpAfter) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "grpBotGap")
+                        if (botGrpGap > 0.dp) {
+                            Box(Modifier.fillMaxWidth().height(botGrpGap), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
+                            }
                         }
                     }
                 }
@@ -1348,8 +1444,11 @@ private fun TaskFilterPage(
                     s = s,
                     onOpen = { onOpenTask(t.id) },
                     onOpenPhoto = { onOpenTaskPhoto(t.id) },
+                    onOpenDate = { onOpenTaskDate(t) },
+                    onOpenLinks = { onOpenTaskLinks(t) },
                     onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                     onToggleSub = { sid -> onToggleSub(t.id, sid) },
+                    onAddSubInline = { txt -> onAddSubtaskInline(t.id, txt) },
                     onQuickToggleDone = { onQuickToggleDone(t) },
                     isDragging = draggingTaskId == t.id,
                     onDragStart = { rootPos -> onDragStart(t, rootPos) },
@@ -1385,8 +1484,11 @@ private fun TaskCardItem(
     s: KaizenStrings,
     onOpen: () -> Unit,
     onOpenPhoto: () -> Unit = {},
+    onOpenDate: () -> Unit = {},
+    onOpenLinks: () -> Unit = {},
     onToggleExpand: () -> Unit,
     onToggleSub: (String) -> Unit,
+    onAddSubInline: (String) -> Unit = {},
     onQuickToggleDone: () -> Unit,
     isDragging: Boolean = false,
     onDragStart: (Offset) -> Unit = {},
@@ -1509,15 +1611,27 @@ private fun TaskCardItem(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                dueBadge?.let { (label, col) ->
+                if (dueBadge != null) {
+                    val (label, col) = dueBadge
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(7.dp))
                             .background(col.copy(alpha = 0.16f))
                             .border(1.dp, col.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+                            .clickable { onOpenDate() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(label, color = col, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (task.status != TaskStatus.ARCHIVE.serverValue) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(pal.border.copy(alpha = 0.35f))
+                            .clickable { onOpenDate() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(if (s.isEn) "+ Date" else "+ Дата", color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (task.images.isNotEmpty()) {
@@ -1533,7 +1647,16 @@ private fun TaskCardItem(
                     }
                 }
                 if (task.links.isNotEmpty()) {
-                    Text("🔗 ${task.links.size}", color = pal.textSecondary, fontSize = 10.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(pal.sky.copy(alpha = 0.14f))
+                            .border(1.dp, pal.sky.copy(alpha = 0.30f), RoundedCornerShape(7.dp))
+                            .clickable { onOpenLinks() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("🔗 ${task.links.size}", color = pal.sky, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
@@ -1624,6 +1747,62 @@ private fun TaskCardItem(
                             textDecoration = if (sub.done) TextDecoration.LineThrough else TextDecoration.None,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+                if (task.status != TaskStatus.ARCHIVE.serverValue) {
+                    var quickSubText by remember(task.id) { mutableStateOf("") }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(pal.inputBg)
+                                .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            if (quickSubText.isEmpty()) {
+                                Text(s.newSubPh, color = pal.textSecondary.copy(alpha = 0.7f), fontSize = 11.sp)
+                            }
+                            BasicTextField(
+                                value = quickSubText,
+                                onValueChange = { quickSubText = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = pal.textPrimary, fontSize = 11.sp),
+                                cursorBrush = SolidColor(pal.indigoLight),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = {
+                                    if (quickSubText.isNotBlank()) {
+                                        onAddSubInline(quickSubText)
+                                        quickSubText = ""
+                                    }
+                                }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (quickSubText.isNotBlank()) pal.indigo else pal.border.copy(alpha = 0.5f))
+                                .clickable {
+                                    if (quickSubText.isNotBlank()) {
+                                        onAddSubInline(quickSubText)
+                                        quickSubText = ""
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

@@ -176,3 +176,35 @@ data class TaskItem(
         }
     }
 }
+
+data class GlobalProgressStats(
+    val doneSteps: Int,
+    val totalSteps: Int,
+    val doneTasks: Int,
+    val totalTasks: Int,
+    val activeTasks: Int,
+    val pct: Int,
+    val isAllDone: Boolean
+)
+
+fun computeGlobalProgress(tasks: List<TaskItem>): GlobalProgressStats {
+    val nonArch = tasks.filter { it.status != TaskStatus.ARCHIVE.serverValue }
+    var doneSteps = 0
+    var totalSteps = 0
+    var doneTasks = 0
+    var activeTasks = 0
+    for (t in nonArch) {
+        val isTaskDone = t.status == TaskStatus.DONE.serverValue
+        if (isTaskDone) doneTasks++ else activeTasks++
+        if (t.subtasks.isEmpty()) {
+            totalSteps += 1
+            if (isTaskDone) doneSteps += 1
+        } else {
+            totalSteps += t.subtasks.size
+            doneSteps += t.subtasks.count { it.done }
+        }
+    }
+    val pct = if (totalSteps == 0) 0 else ((doneSteps.toFloat() / totalSteps) * 100).toInt().coerceIn(0, 100)
+    val isAllDone = nonArch.isNotEmpty() && activeTasks == 0 && doneSteps == totalSteps
+    return GlobalProgressStats(doneSteps, totalSteps, doneTasks, nonArch.size, activeTasks, pct, isAllDone)
+}

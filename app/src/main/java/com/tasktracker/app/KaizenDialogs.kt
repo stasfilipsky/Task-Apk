@@ -725,13 +725,15 @@ fun KaizenSettingsDialog(
     initialToken: String,
     initialDark: Boolean,
     initialLang: String,
+    initialAutoArchiveDays: Int = 0,
     onDismiss: () -> Unit,
-    onSave: (url: String, token: String, dark: Boolean, lang: String) -> Unit
+    onSave: (url: String, token: String, dark: Boolean, lang: String, autoArchiveDays: Int) -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl) }
     var token by remember { mutableStateOf(initialToken) }
     var dark by remember { mutableStateOf(initialDark) }
     var lang by remember { mutableStateOf(initialLang) }
+    var autoArchDays by remember { mutableStateOf(initialAutoArchiveDays) }
     val pal = kaizenPalette(dark)
     val s = KaizenStrings(lang)
 
@@ -841,6 +843,42 @@ fun KaizenSettingsDialog(
                     }
                 }
 
+                // Auto-archive selector
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(pal.cardSoft)
+                        .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Icon(Icons.Rounded.Archive, null, tint = pal.indigoLight, modifier = Modifier.size(17.dp))
+                        Text(
+                            if (s.isEn) "Auto-archive completed" else "Авто-архів завершених",
+                            color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val opts = listOf(0 to (if (s.isEn) "Off" else "Вимк"), 1 to "1д", 3 to "3д", 7 to "7д", 14 to "14д", 30 to "30д")
+                        opts.forEach { (d, lbl) ->
+                            val active = autoArchDays == d
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) pal.indigo else pal.card)
+                                    .clickable { autoArchDays = d }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(lbl, color = if (active) Color.White else pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
                         Modifier
@@ -858,7 +896,7 @@ fun KaizenSettingsDialog(
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(pal.indigo)
-                            .clickable { onSave(url, token, dark, lang) }
+                            .clickable { onSave(url, token, dark, lang, autoArchDays) }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) { Text(s.saveShort, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }

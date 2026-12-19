@@ -81,6 +81,95 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     private val _isUploadingImage = MutableStateFlow(false)
     val isUploadingImage: StateFlow<Boolean> = _isUploadingImage.asStateFlow()
 
+    private val _autoArchiveDays = MutableStateFlow(storage.autoArchiveDays)
+    val autoArchiveDays: StateFlow<Int> = _autoArchiveDays.asStateFlow()
+
+    private val _completionHistory = MutableStateFlow(storage.loadCompletionHistory().toMap())
+    val completionHistory: StateFlow<Map<String, Int>> = _completionHistory.asStateFlow()
+
+    private fun bumpCompletionHistory(delta: Int = 1) {
+        storage.recordCompletionToday(delta)
+        _completionHistory.value = storage.loadCompletionHistory().toMap()
+    }
+
+    fun setAutoArchiveDays(days: Int) {
+        val clean = days.coerceAtLeast(0)
+        storage.autoArchiveDays = clean
+        _autoArchiveDays.value = clean
+        if (clean > 0) runAutoArchive()
+    }
+
+    fun runAutoArchive() {
+        val days = storage.autoArchiveDays
+        if (days <= 0) return
+        val cutoff = System.currentTimeMillis() - days * 86_400_000L
+        var changed = false
+        val next = _tasks.value.map { t ->
+            if (t.status == TaskStatus.DONE.serverValue) {
+                var doneAt = storage.getDoneAt(t.id)
+                if (doneAt == 0L) {
+                    doneAt = System.currentTimeMillis()
+                    storage.setDoneAt(t.id, doneAt)
+                }
+                if (doneAt <= cutoff) {
+                    changed = true
+                    val arch = t.copy(status = TaskStatus.ARCHIVE.serverValue)
+                    pushOrQueue("saveTask", JSONObject().apply { put("task", arch.toJson()) })
+                    arch
+                } else t
+            } else t
+        }
+        if (changed) commitLocal(next)
+    }
+
+    fun archiveAllDone(): Int {
+        val toArchive = _tasks.value.filter { it.status == TaskStatus.DONE.serverValue }
+        if (toArchive.isEmpty()) return 0
+        val ids = toArchive.map { it.id }.toSet()
+        val next = _tasks.value.map { t ->
+            if (t.id in ids) {
+                val arch = t.copy(status = TaskStatus.ARCHIVE.serverValue)
+                pushOrQueue("saveTask", JSONObject().apply { put("task", arch.toJson()) })
+                arch
+            } else t
+        }
+        commitLocal(next)
+        showToast(if (s().isEn) "Archived: ${toArchive.size}" else "Перенесено в архів: ${toArchive.size}")
+        return toArchive.size
+    }
+
+    fun restoreFromArchive(taskId: String) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val targetStatus = if (current.subtasks.isNotEmpty() && current.subtasks.all { it.done }) {
+            TaskStatus.DONE.serverValue
+        } else TaskStatus.IN_PROGRESS.serverValue
+        moveTaskToStatus(taskId, targetStatus, showUndo = true)
+    }
+
+    fun updateTaskDue(taskId: String, newDue: String) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        val clean = newDue.trim()
+        if (current.due == clean) return
+        val updated = current.copy(due = clean)
+        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
+    }
+
+    fun flushDeferredDoneTasks(taskIds: Collection<String>) {
+        if (taskIds.isEmpty()) return
+        var moved = false
+        val next = _tasks.value.map { t ->
+            if (t.id in taskIds && t.status == TaskStatus.DONE.serverValue && t.hasIncompleteSubtasks()) {
+                moved = true
+                storage.clearDoneAt(t.id)
+                val upd = t.copy(status = TaskStatus.IN_PROGRESS.serverValue)
+                pushOrQueue("saveTask", JSONObject().apply { put("task", upd.toJson()) })
+                upd
+            } else t
+        }
+        if (moved) commitLocal(next)
+    }
+
     fun toggleGroupCollapsed(group: String) {
         val cur = _collapsedGroups.value.toMutableSet()
         if (cur.contains(group)) cur.remove(group) else cur.add(group)
@@ -141,6 +230,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     init {
         try {
             ReminderManager.reconcileAll(appCtx, _tasks.value)
+            runAutoArchive()
             if (storage.apiUrl.isNotBlank() && storage.token.isNotBlank()) {
                 sync()
             }
@@ -210,11 +300,12 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         storage.saveKnownGroups(merged)
     }
 
-    fun saveSettings(url: String, token: String, dark: Boolean, newLang: String) {
+    fun saveSettings(url: String, token: String, dark: Boolean, newLang: String, archiveDays: Int = storage.autoArchiveDays) {
         storage.apiUrl = url
         storage.token = token
         setDarkMode(dark)
         setLang(newLang)
+        setAutoArchiveDays(archiveDays)
         showToast(s().savedToast)
         sync()
     }
@@ -382,7 +473,11 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
         if (norm == TaskStatus.DONE.serverValue) {
+            storage.setDoneAt(taskId, System.currentTimeMillis())
+            bumpCompletionHistory(1)
             triggerCelebrate()
+        } else if (prev == TaskStatus.DONE.serverValue && norm != TaskStatus.ARCHIVE.serverValue) {
+            storage.clearDoneAt(taskId)
         }
         if (showUndo) {
             val msg = when (norm) {
@@ -424,7 +519,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         showToast(s().deletedToast)
     }
 
-    fun toggleSubtask(taskId: String, subId: String) {
+    fun toggleSubtask(taskId: String, subId: String, deferStatusMove: Boolean = false) {
         val current = _tasks.value.find { it.id == taskId } ?: return
         val prevStatus = current.status
         val newSubs = current.subtasks.map {
@@ -433,17 +528,22 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
         val newStatus = when {
             allDone && storage.autoComplete && current.status != TaskStatus.ARCHIVE.serverValue -> TaskStatus.DONE.serverValue
-            !allDone && current.status == TaskStatus.DONE.serverValue -> TaskStatus.IN_PROGRESS.serverValue
+            !allDone && !deferStatusMove && current.status == TaskStatus.DONE.serverValue -> TaskStatus.IN_PROGRESS.serverValue
             else -> current.status
         }
         val updated = current.copy(subtasks = newSubs, status = newStatus)
         val toggledSub = newSubs.find { it.id == subId }
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
+        if (toggledSub != null) {
+            bumpCompletionHistory(if (toggledSub.done) 1 else -1)
+        }
         if (newStatus != prevStatus) {
             if (newStatus == TaskStatus.DONE.serverValue) {
+                storage.setDoneAt(taskId, System.currentTimeMillis())
                 triggerCelebrate()
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedToDone)
             } else if (prevStatus == TaskStatus.DONE.serverValue && newStatus == TaskStatus.IN_PROGRESS.serverValue) {
+                storage.clearDoneAt(taskId)
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedBack)
             }
         }
@@ -451,7 +551,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             pushOrQueue("toggleSubtask", JSONObject().apply {
                 put("subtaskId", subId)
                 put("done", toggledSub.done)
-                put("autoComplete", storage.autoComplete)
+                put("autoComplete", if (deferStatusMove) false else storage.autoComplete)
             })
         }
     }
