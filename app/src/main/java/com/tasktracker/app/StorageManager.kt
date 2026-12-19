@@ -324,7 +324,7 @@ class StorageManager(context: Context) {
 
     var lastCrashLog: String
         get() = prefs.getString("last_crash_log", "") ?: ""
-        set(value) = prefs.edit().putString("last_crash_log", value).commit()
+        set(value) { prefs.edit().putString("last_crash_log", value).commit() }
 
     companion object {
         val MAIN_FILTERS = setOf("all", "planned", "in_progress", "done")

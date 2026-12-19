@@ -1158,8 +1158,8 @@ private fun TaskFilterPage(
                 item(key = "grp_$filterId:$groupName") {
                     val isGrpHover = hoveredGroup == groupName
                     val isDraggingThisGrp = draggingGroupName == groupName
-                    val insertGrpBefore = hoveredReorderGroup?.first == groupName && hoveredReorderGroup.second
-                    val insertGrpAfter = hoveredReorderGroup?.first == groupName && !hoveredReorderGroup.second
+                    val insertGrpBefore = hoveredReorderGroup?.first == groupName && hoveredReorderGroup?.second == true
+                    val insertGrpAfter = hoveredReorderGroup?.first == groupName && hoveredReorderGroup?.second == false
                     var grpHdrTopLeft by remember { mutableStateOf(Offset.Zero) }
                     val grpHaptic = LocalHapticFeedback.current
                     val curOnGrpStart by rememberUpdatedState(onGroupDragStart)
