@@ -271,8 +271,6 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                     ProgressStatsScreen(
                         tasks = tasks,
                         knownGroups = knownGroups,
-                        collapsedGroups = collapsedGroupsSet,
-                        onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
                         pal = pal,
                         s = s,
                         onBack = { vm.openStats(false) }
@@ -305,6 +303,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                     MainTasksScreen(
                         tasks = tasks,
                         knownGroups = knownGroups,
+                        collapsedGroups = collapsedGroupsSet,
+                        onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
                         filter = filter,
                         isSyncing = isSyncing,
                         isOffline = isOffline,
