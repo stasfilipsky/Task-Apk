@@ -30,6 +30,7 @@ class KaizenStrings(val lang: String) {
     val fInProgress get() = if (isEn) "Doing" else "В роботі"
     val fDone get() = if (isEn) "Done" else "Готово"
     val fArchive get() = if (isEn) "Archive" else "Архів"
+    val pressBackAgainToExit get() = if (isEn) "Press back again to exit" else "Натисни ще раз, щоб вийти"
     val backToTasks get() = if (isEn) "Back to tasks" else "До задач"
     val noTasks get() = if (isEn) "No tasks" else "Задач немає"
     val emptyDone get() = if (isEn) "Complete a task to celebrate!" else "Закрий першу задачу — відсвяткуємо!"

@@ -107,7 +107,8 @@ internal fun TaskDetailScreen(
     onUploadImage: (android.net.Uri, Int) -> Unit,
     onDeleteImage: (Int) -> Unit,
     onAutoSaveDescription: (String) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    initialLightboxIdx: Int = -1
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -145,7 +146,7 @@ internal fun TaskDetailScreen(
     var showRemindPicker by remember { mutableStateOf(false) }
 
     var pendingReplacePhotoIdx by remember { mutableStateOf(-1) }
-    var lightboxPhotoIdx by remember { mutableStateOf(-1) }
+    var lightboxPhotoIdx by remember(task.id, initialLightboxIdx) { mutableStateOf(initialLightboxIdx) }
     var deletePhotoConfirmIdx by remember { mutableStateOf(-1) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {

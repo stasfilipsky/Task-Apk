@@ -177,6 +177,9 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     var deleteConfirmTask by remember { mutableStateOf<TaskItem?>(null) }
     var completeConfirmTask by remember { mutableStateOf<TaskItem?>(null) }
     var newTaskPrefillGroup by remember { mutableStateOf<String?>(null) }
+    var openLightboxIdx by remember { mutableStateOf(-1) }
+    var lastBackPressAt by remember { mutableStateOf(0L) }
+    val rootContext = LocalContext.current
 
     LaunchedEffect(openNewFlag.value) {
         if (openNewFlag.value) {
@@ -212,19 +215,25 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         }
     }
 
-    // Proper Android system Back button / gesture handling
-    BackHandler(
-        enabled = showNewDialog || showSettingsDialog || deleteConfirmTask != null ||
-            completeConfirmTask != null || statsOpen || openTaskId != null || filter == "archive"
-    ) {
+    // Proper Android system Back button / gesture handling + double-back to exit
+    BackHandler(enabled = true) {
         when {
             completeConfirmTask != null -> completeConfirmTask = null
             deleteConfirmTask != null -> deleteConfirmTask = null
             showSettingsDialog -> showSettingsDialog = false
             showNewDialog -> { showNewDialog = false; newTaskPrefillGroup = null }
             statsOpen -> vm.openStats(false)
-            openTaskId != null -> vm.openTask(null)
+            openTaskId != null -> { openLightboxIdx = -1; vm.openTask(null) }
             filter == "archive" -> vm.setFilter(vm.storage.lastFilter)
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressAt < 2000L) {
+                    (rootContext as? ComponentActivity)?.finish()
+                } else {
+                    lastBackPressAt = now
+                    vm.showToast(s.pressBackAgainToExit)
+                }
+            }
         }
     }
 
@@ -282,7 +291,7 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         groupCounts = groupCounts,
                         pal = pal,
                         s = s,
-                        onBack = { vm.openTask(null) },
+                        onBack = { openLightboxIdx = -1; vm.openTask(null) },
                         onSave = { updated ->
                             vm.updateTask(updated, closeAfter = true)
                         },
@@ -297,7 +306,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         onUploadImage = { uri, replaceIdx -> vm.uploadImage(openTask.id, uri, replaceIdx) },
                         onDeleteImage = { idx -> vm.deleteImage(openTask.id, idx) },
                         onAutoSaveDescription = { desc -> vm.updateDescription(openTask.id, desc) },
-                        onShowToast = { msg -> vm.showToast(msg) }
+                        onShowToast = { msg -> vm.showToast(msg) },
+                        initialLightboxIdx = openLightboxIdx
                     )
                 }
                 else -> {
@@ -321,7 +331,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                             newTaskPrefillGroup = prefill
                             showNewDialog = true
                         },
-                        onOpenTask = { vm.openTask(it) },
+                        onOpenTask = { openLightboxIdx = -1; vm.openTask(it) },
+                        onOpenTaskPhoto = { tid -> openLightboxIdx = 0; vm.openTask(tid) },
                         onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) },
                         onQuickToggleDone = { t ->
                             if (t.status == TaskStatus.DONE.serverValue) {
@@ -349,6 +360,9 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         },
                         onReorderTask = { srcId, tgtId, insertBefore ->
                             vm.reorderTask(srcId, tgtId, insertBefore)
+                        },
+                        onReorderGroups = { fromG, toG, insertBefore ->
+                            vm.reorderGroups(fromG, toG, insertBefore)
                         }
                     )
                 }

@@ -10,6 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.text.KeyboardActions
@@ -107,11 +110,13 @@ internal fun MainTasksScreen(
     onOpenStats: () -> Unit,
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
+    onOpenTaskPhoto: (String) -> Unit = {},
     onToggleSub: (String, String) -> Unit,
     onQuickToggleDone: (TaskItem) -> Unit,
     onDropToStatus: (String, String) -> Unit,
     onDropToGroup: (String, String) -> Unit,
-    onReorderTask: (String, String, Boolean) -> Unit
+    onReorderTask: (String, String, Boolean) -> Unit,
+    onReorderGroups: (String, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
     val tabOrder = remember { listOf("all", "planned", "in_progress", "done") }
     val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
@@ -119,33 +124,79 @@ internal fun MainTasksScreen(
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
     val scope = rememberCoroutineScope()
 
-    // Native long-press drag-and-drop state (live derivedStateOf + active-page-scoped group bounds)
+    // Native long-press drag-and-drop state (tasks + groups + portal-vortex + tabs hit-zone priority)
+    val density = LocalDensity.current
     var draggedTask by remember { mutableStateOf<TaskItem?>(null) }
     var dragPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    var draggedGroupName by remember { mutableStateOf<String?>(null) }
+    var groupDragPosInRoot by remember { mutableStateOf(Offset.Zero) }
     val statusDropBounds = remember { mutableStateMapOf<String, Rect>() }
+    var tabsBarBounds by remember { mutableStateOf<Rect?>(null) }
     val groupDropBounds = remember { mutableStateMapOf<String, Rect>() }
+    val groupHeaderBounds = remember { mutableStateMapOf<String, Rect>() }
     val taskDropBounds = remember { mutableStateMapOf<String, Rect>() }
     val rejectShake = remember { Animatable(0f) }
     var absorbedStatus by remember { mutableStateOf<String?>(null) }
     val absorbScale = remember { Animatable(1f) }
+    // Portal-vortex absorb animation state
+    var vortexTask by remember { mutableStateOf<TaskItem?>(null) }
+    var vortexStartPos by remember { mutableStateOf(Offset.Zero) }
+    var vortexTargetCenter by remember { mutableStateOf(Offset.Zero) }
+    var vortexTargetStatus by remember { mutableStateOf<String?>(null) }
+    val vortexProgress = remember { Animatable(0f) }
+    val vortexRingProgress = remember { Animatable(0f) }
+    var showVortexRing by remember { mutableStateOf(false) }
+
     val isArchiveNow = filter == "archive"
     val activeFilterKey by rememberUpdatedState(if (isArchiveNow) "archive" else filter)
+
+    // Fail-safe reset on tab/mode switch or dispose
+    LaunchedEffect(filter, groupBy) {
+        draggedTask = null
+        draggedGroupName = null
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            draggedTask = null
+            draggedGroupName = null
+        }
+    }
+
     val isDoneBlocked by remember {
         derivedStateOf {
             val dt = draggedTask
             dt != null && dt.hasIncompleteSubtasks() && dt.status != TaskStatus.DONE.serverValue
         }
     }
+    val isOverTabsBar by remember {
+        derivedStateOf {
+            val tb = tabsBarBounds
+            draggedTask != null && tb != null &&
+                dragPosInRoot.y in (tb.top - 42f)..(tb.bottom + 36f) &&
+                dragPosInRoot.x in (tb.left - 16f)..(tb.right + 16f)
+        }
+    }
     val hoveredStatus by remember {
         derivedStateOf {
-            if (draggedTask == null) null
-            else statusDropBounds.entries.firstOrNull { it.value.inflate(26f).contains(dragPosInRoot) }?.key
+            if (draggedTask == null) return@derivedStateOf null
+            // Archive icon in top bar takes priority when hovered directly
+            val archRect = statusDropBounds["archive"]
+            if (archRect != null && archRect.inflate(26f).contains(dragPosInRoot)) return@derivedStateOf "archive"
+            // Status tabs bar hit-zone always picks a status tab, never falls through to group/task
+            if (isOverTabsBar) {
+                val tabEntries = statusDropBounds.entries.filter { it.key != "archive" }
+                if (tabEntries.isNotEmpty()) {
+                    val closest = tabEntries.minByOrNull { kotlin.math.abs(it.value.center.x - dragPosInRoot.x) }
+                    return@derivedStateOf closest?.key
+                }
+            }
+            statusDropBounds.entries.firstOrNull { it.key != "archive" && it.value.inflate(24f).contains(dragPosInRoot) }?.key
         }
     }
     val hoveredTaskTarget by remember {
         derivedStateOf {
             val dt = draggedTask ?: return@derivedStateOf null
-            if (hoveredStatus != null) return@derivedStateOf null
+            if (hoveredStatus != null || isOverTabsBar) return@derivedStateOf null
             val prefix = "$activeFilterKey|"
             val hit = taskDropBounds.entries.firstOrNull { (k, rect) ->
                 k.startsWith(prefix) && k.removePrefix(prefix) != dt.id && rect.contains(dragPosInRoot)
@@ -157,13 +208,25 @@ internal fun MainTasksScreen(
     }
     val hoveredGroup by remember {
         derivedStateOf {
-            if (draggedTask == null || hoveredStatus != null) null
+            if (draggedTask == null || hoveredStatus != null || isOverTabsBar) null
             else {
                 val prefix = "$activeFilterKey|"
                 groupDropBounds.entries.firstOrNull { (k, rect) ->
                     k.startsWith(prefix) && rect.inflate(10f).contains(dragPosInRoot)
                 }?.key?.removePrefix(prefix)
             }
+        }
+    }
+    val hoveredReorderGroup by remember {
+        derivedStateOf {
+            val dg = draggedGroupName ?: return@derivedStateOf null
+            val prefix = "$activeFilterKey|"
+            val hit = groupDropBounds.entries.firstOrNull { (k, rect) ->
+                k.startsWith(prefix) && k.removePrefix(prefix) != dg && rect.contains(groupDragPosInRoot)
+            } ?: return@derivedStateOf null
+            val targetG = hit.key.removePrefix(prefix)
+            val insertBefore = groupDragPosInRoot.y < hit.value.center.y
+            targetG to insertBefore
         }
     }
     val statusIdToLabel = remember {
@@ -175,6 +238,7 @@ internal fun MainTasksScreen(
         val hs = hoveredStatus
         val ht = hoveredTaskTarget
         val hg = hoveredGroup
+        val releasePos = dragPosInRoot
         draggedTask = null
         if (dt != null) {
             when {
@@ -190,15 +254,41 @@ internal fun MainTasksScreen(
                         }
                         onDropToStatus(dt.id, target)
                     } else if (target != null && target != dt.status) {
+                        val targetRect = statusDropBounds[hs]
+                        val targetCenter = targetRect?.center ?: releasePos
+                        val willOpenConfirm = target == TaskStatus.DONE.serverValue && dt.subtasks.isEmpty()
+                        if (!willOpenConfirm) {
+                            vortexTask = dt
+                            vortexStartPos = releasePos
+                            vortexTargetCenter = targetCenter
+                            vortexTargetStatus = hs
+                            showVortexRing = true
+                            scope.launch {
+                                vortexProgress.snapTo(0f)
+                                vortexRingProgress.snapTo(0f)
+                                launch {
+                                    vortexRingProgress.animateTo(1f, tween(440, easing = FastOutSlowInEasing))
+                                    showVortexRing = false
+                                }
+                                vortexProgress.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+                                vortexTask = null
+                            }
+                        }
                         absorbedStatus = hs
                         scope.launch {
                             absorbScale.snapTo(1f)
-                            absorbScale.animateTo(1.16f, tween(110, easing = FastOutSlowInEasing))
-                            absorbScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
+                            absorbScale.animateTo(1.22f, tween(120, easing = FastOutSlowInEasing))
+                            absorbScale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium))
                             absorbedStatus = null
                         }
-                        onDropToStatus(dt.id, target)
+                        scope.launch {
+                            if (!willOpenConfirm) delay(140)
+                            onDropToStatus(dt.id, target)
+                        }
                     }
+                }
+                isOverTabsBar -> {
+                    // Released on tab bar (e.g. "Всі") — ignore, do not drop into a group
                 }
                 ht != null -> {
                     onReorderTask(dt.id, ht.first, ht.second)
@@ -207,6 +297,14 @@ internal fun MainTasksScreen(
                     onDropToGroup(dt.id, hg)
                 }
             }
+        }
+    }
+    fun finishGroupDrag() {
+        val dg = draggedGroupName
+        val hr = hoveredReorderGroup
+        draggedGroupName = null
+        if (dg != null && hr != null && hr.first != dg) {
+            onReorderGroups(dg, hr.first, hr.second)
         }
     }
 
@@ -353,12 +451,53 @@ internal fun MainTasksScreen(
                     }
                 }
                 val isAllDoneHero = allSubs.isNotEmpty() && totalPct == 100 && activeCount == 0
+                val heroInf = rememberInfiniteTransition(label = "hero_fx")
+                val zeroBreatheScale by heroInf.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.018f,
+                    animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "zeroBreathe"
+                )
+                val overduePulseAlpha by heroInf.animateFloat(
+                    initialValue = 0.42f,
+                    targetValue = 0.95f,
+                    animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "overduePulse"
+                )
+                val syncPulseAlpha by heroInf.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 0.14f,
+                    animationSpec = infiniteRepeatable(tween(680, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "syncPulse"
+                )
+                val doneShimmer by heroInf.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "doneShimmer"
+                )
+                // Gleam sweep triggered when a task or subtask is added
+                val gleamProgress = remember { Animatable(-0.5f) }
+                var prevTaskCount by remember { mutableStateOf(tasks.size) }
+                var prevSubCount by remember { mutableStateOf(allSubs.size) }
+                LaunchedEffect(tasks.size, allSubs.size) {
+                    if (tasks.size > prevTaskCount || allSubs.size > prevSubCount) {
+                        gleamProgress.snapTo(-0.5f)
+                        gleamProgress.animateTo(1.5f, tween(780, easing = FastOutSlowInEasing))
+                    }
+                    prevTaskCount = tasks.size
+                    prevSubCount = allSubs.size
+                }
                 val heroBg = if (isAllDoneHero) {
-                    Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7)))
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7), Color(0xFF10B981)),
+                        start = Offset(doneShimmer * 220f, 0f),
+                        end = Offset(600f + doneShimmer * 260f, 240f)
+                    )
                 } else pal.heroBrush
                 val heroBorderColor = when {
-                    isAllDoneHero -> Color(0xFF6EE7B7).copy(alpha = 0.85f)
-                    overdueCnt > 0 -> Color(0xFFFB923C).copy(alpha = 0.78f)
+                    isAllDoneHero -> Color(0xFF6EE7B7).copy(alpha = 0.88f)
+                    overdueCnt > 0 -> Color(0xFFFB923C).copy(alpha = overduePulseAlpha)
                     else -> Color.White.copy(alpha = 0.22f)
                 }
                 val animHeroPct by animateFloatAsState(
@@ -366,13 +505,42 @@ internal fun MainTasksScreen(
                     animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
                     label = "heroRingPct"
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            if (totalPct == 0 && !isAllDoneHero && overdueCnt == 0) {
+                                scaleX = zeroBreatheScale
+                                scaleY = zeroBreatheScale
+                            }
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(heroBg)
+                        .border(if (overdueCnt > 0 && !isAllDoneHero) 1.5.dp else 1.dp, heroBorderColor, RoundedCornerShape(20.dp))
+                        .clickable { onOpenStats() }
+                ) {
+                    if (isSyncing) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .background(Color.White.copy(alpha = syncPulseAlpha))
+                        )
+                    }
+                    if (gleamProgress.value in -0.45f..1.45f) {
+                        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                            val gx = size.width * gleamProgress.value
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent),
+                                    start = Offset(gx - 90f, 0f),
+                                    end = Offset(gx + 90f, size.height)
+                                )
+                            )
+                        }
+                    }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(heroBg)
-                        .border(1.dp, heroBorderColor, RoundedCornerShape(20.dp))
-                        .clickable { onOpenStats() }
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -447,6 +615,7 @@ internal fun MainTasksScreen(
                         Text("${animHeroPct.roundToInt()}%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
+                }
 
                 // Search Bar
                 OutlinedTextField(
@@ -478,6 +647,7 @@ internal fun MainTasksScreen(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords -> tabsBarBounds = coords.boundsInRoot() }
                         .clip(RoundedCornerShape(14.dp))
                         .background(pal.card)
                         .border(1.dp, pal.border, RoundedCornerShape(14.dp))
@@ -601,12 +771,18 @@ internal fun MainTasksScreen(
                     s = s,
                     onOpenNew = onOpenNew,
                     onOpenTask = onOpenTask,
+                    onOpenTaskPhoto = onOpenTaskPhoto,
                     onToggleSub = onToggleSub,
                     onQuickToggleDone = onQuickToggleDone,
                     draggingTaskId = draggedTask?.id,
+                    dragPosInRoot = dragPosInRoot,
+                    draggingGroupName = draggedGroupName,
+                    groupDragPosInRoot = groupDragPosInRoot,
                     hoveredGroup = hoveredGroup,
                     hoveredTaskTarget = hoveredTaskTarget,
+                    hoveredReorderGroup = hoveredReorderGroup,
                     onGroupBounds = { g, rect -> groupDropBounds["archive|$g"] = rect },
+                    onGroupHeaderBounds = { g, rect -> groupHeaderBounds["archive|$g"] = rect },
                     onTaskBounds = { tid, rect -> taskDropBounds["archive|$tid"] = rect },
                     onDragStart = { task, rootPos ->
                         draggedTask = task
@@ -616,13 +792,22 @@ internal fun MainTasksScreen(
                         dragPosInRoot += delta
                     },
                     onDragEnd = { finishDrag() },
-                    onDragCancel = { draggedTask = null }
+                    onDragCancel = { draggedTask = null },
+                    onGroupDragStart = { g, rootPos ->
+                        draggedGroupName = g
+                        groupDragPosInRoot = rootPos
+                    },
+                    onGroupDragMove = { delta ->
+                        groupDragPosInRoot += delta
+                    },
+                    onGroupDragEnd = { finishGroupDrag() },
+                    onGroupDragCancel = { draggedGroupName = null }
                 )
             } else {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    userScrollEnabled = draggedTask == null,
+                    userScrollEnabled = draggedTask == null && draggedGroupName == null,
                     beyondBoundsPageCount = 1
                 ) { pageIdx ->
                     TaskFilterPage(
@@ -638,12 +823,18 @@ internal fun MainTasksScreen(
                         s = s,
                         onOpenNew = onOpenNew,
                         onOpenTask = onOpenTask,
+                        onOpenTaskPhoto = onOpenTaskPhoto,
                         onToggleSub = onToggleSub,
                         onQuickToggleDone = onQuickToggleDone,
                         draggingTaskId = draggedTask?.id,
+                        dragPosInRoot = dragPosInRoot,
+                        draggingGroupName = draggedGroupName,
+                        groupDragPosInRoot = groupDragPosInRoot,
                         hoveredGroup = hoveredGroup,
                         hoveredTaskTarget = hoveredTaskTarget,
+                        hoveredReorderGroup = hoveredReorderGroup,
                         onGroupBounds = { g, rect -> groupDropBounds["${tabOrder[pageIdx]}|$g"] = rect },
+                        onGroupHeaderBounds = { g, rect -> groupHeaderBounds["${tabOrder[pageIdx]}|$g"] = rect },
                         onTaskBounds = { tid, rect -> taskDropBounds["${tabOrder[pageIdx]}|$tid"] = rect },
                         onDragStart = { task, rootPos ->
                             draggedTask = task
@@ -653,36 +844,47 @@ internal fun MainTasksScreen(
                             dragPosInRoot += delta
                         },
                         onDragEnd = { finishDrag() },
-                        onDragCancel = { draggedTask = null }
+                        onDragCancel = { draggedTask = null },
+                        onGroupDragStart = { g, rootPos ->
+                            draggedGroupName = g
+                            groupDragPosInRoot = rootPos
+                        },
+                        onGroupDragMove = { delta ->
+                            groupDragPosInRoot += delta
+                        },
+                        onGroupDragEnd = { finishGroupDrag() },
+                        onGroupDragCancel = { draggedGroupName = null }
                     )
                 }
             }
         }
 
-        // Floating Drag Ghost Card
+        // Floating Drag Ghost Card (offset above finger so status tab remains visible)
         draggedTask?.let { dt ->
             var ghostSize by remember { mutableStateOf(IntSize.Zero) }
+            val overTab = hoveredStatus != null || isOverTabsBar
             val ghostScale by animateFloatAsState(
-                targetValue = if (hoveredStatus != null) 0.56f else 0.9f,
+                targetValue = if (overTab) 0.62f else 0.9f,
                 animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
                 label = "ghostScale"
             )
+            val liftPx = with(density) { (if (overTab) 46.dp else 32.dp).toPx() }
             Box(
                 modifier = Modifier
                     .onSizeChanged { ghostSize = it }
                     .offset {
                         IntOffset(
                             (dragPosInRoot.x - ghostSize.width / 2f).roundToInt(),
-                            (dragPosInRoot.y - ghostSize.height / 2f).roundToInt()
+                            (dragPosInRoot.y - ghostSize.height * 0.65f - liftPx).roundToInt()
                         )
                     }
                     .graphicsLayer {
                         scaleX = ghostScale
                         scaleY = ghostScale
-                        alpha = if (hoveredStatus != null) 0.9f else 0.96f
+                        alpha = if (overTab) 0.92f else 0.96f
                         shadowElevation = 22f
                     }
-                    .width(260.dp)
+                    .width(248.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(pal.card)
                     .border(
@@ -716,7 +918,7 @@ internal fun MainTasksScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                    } else if (hoveredGroup != null && hoveredGroup != dt.displayGroup(s.noGroup)) {
+                    } else if (hoveredGroup != null && !isOverTabsBar && hoveredGroup != dt.displayGroup(s.noGroup)) {
                         Text(
                             "→ $hoveredGroup",
                             color = pal.indigoLight,
@@ -724,6 +926,81 @@ internal fun MainTasksScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+        }
+
+        // Portal-Vortex Absorb Animation Overlay (flying card sucks into target status chip)
+        vortexTask?.let { vt ->
+            var vSize by remember { mutableStateOf(IntSize.Zero) }
+            val p = vortexProgress.value
+            val curX = vortexStartPos.x + (vortexTargetCenter.x - vortexStartPos.x) * p
+            val curY = vortexStartPos.y + (vortexTargetCenter.y - vortexStartPos.y) * p
+            val vScale = (0.86f * (1f - p * 0.86f)).coerceAtLeast(0.08f)
+            val vAlpha = (1f - ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            val vRot = p * 22f
+            val accentCol = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
+            Box(
+                modifier = Modifier
+                    .onSizeChanged { vSize = it }
+                    .offset {
+                        IntOffset(
+                            (curX - vSize.width / 2f).roundToInt(),
+                            (curY - vSize.height / 2f).roundToInt()
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = vScale
+                        scaleY = vScale
+                        rotationZ = vRot
+                        alpha = vAlpha
+                        shadowElevation = 24f * (1f - p)
+                    }
+                    .width(220.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(pal.card)
+                    .border(2.dp, accentCol, RoundedCornerShape(16.dp))
+                    .padding(12.dp)
+            ) {
+                Text(vt.title, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        // Expanding Vortex Ring at Target Status Chip
+        if (showVortexRing) {
+            val rp = vortexRingProgress.value
+            val ringColor = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = ringColor.copy(alpha = (1f - rp) * 0.82f),
+                    radius = (14.dp + 38.dp * rp).toPx(),
+                    center = vortexTargetCenter,
+                    style = Stroke(width = (3.5.dp * (1f - rp * 0.65f)).toPx())
+                )
+            }
+        }
+
+        // Floating Group Drag Pill
+        draggedGroupName?.let { dg ->
+            var pillSize by remember { mutableStateOf(IntSize.Zero) }
+            Box(
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .offset {
+                        IntOffset(
+                            (groupDragPosInRoot.x - pillSize.width / 2f).roundToInt(),
+                            (groupDragPosInRoot.y - pillSize.height - with(density) { 26.dp.toPx() }).roundToInt()
+                        )
+                    }
+                    .graphicsLayer { shadowElevation = 18f }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(pal.card)
+                    .border(1.5.dp, pal.indigoLight, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.DragIndicator, null, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
+                    Text(dg.uppercase(), color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                 }
             }
         }
@@ -763,17 +1040,27 @@ private fun TaskFilterPage(
     s: KaizenStrings,
     onOpenNew: (String?) -> Unit,
     onOpenTask: (String) -> Unit,
+    onOpenTaskPhoto: (String) -> Unit,
     onToggleSub: (String, String) -> Unit,
     onQuickToggleDone: (TaskItem) -> Unit,
     draggingTaskId: String?,
+    dragPosInRoot: Offset,
+    draggingGroupName: String?,
+    groupDragPosInRoot: Offset,
     hoveredGroup: String?,
     hoveredTaskTarget: Pair<String, Boolean>?,
+    hoveredReorderGroup: Pair<String, Boolean>?,
     onGroupBounds: (String, Rect) -> Unit,
+    onGroupHeaderBounds: (String, Rect) -> Unit,
     onTaskBounds: (String, Rect) -> Unit,
     onDragStart: (TaskItem, Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit
+    onDragCancel: () -> Unit,
+    onGroupDragStart: (String, Offset) -> Unit,
+    onGroupDragMove: (Offset) -> Unit,
+    onGroupDragEnd: () -> Unit,
+    onGroupDragCancel: () -> Unit
 ) {
     val filtered = remember(tasks, search, filterId) {
         val q = search.trim().lowercase()
@@ -807,9 +1094,43 @@ private fun TaskFilterPage(
         map
     }
 
+    val listState = rememberLazyListState()
+    var listBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    val curDragPos by rememberUpdatedState(if (draggingTaskId != null) dragPosInRoot else groupDragPosInRoot)
+    val isAnyDragging = draggingTaskId != null || draggingGroupName != null
+    val densityLocal = LocalDensity.current
+
+    // Smooth edge auto-scroll up/down while dragging a task or group
+    LaunchedEffect(isAnyDragging) {
+        if (!isAnyDragging) return@LaunchedEffect
+        val edgePx = with(densityLocal) { 88.dp.toPx() }
+        val maxSpeedPx = with(densityLocal) { 11.dp.toPx() }
+        while (true) {
+            val bounds = listBoundsInRoot
+            val pos = curDragPos
+            if (bounds != null && bounds.height > edgePx * 1.5f) {
+                val distTop = pos.y - bounds.top
+                val distBot = bounds.bottom - pos.y
+                when {
+                    distTop in -80f..edgePx && listState.canScrollBackward -> {
+                        val factor = ((edgePx - distTop) / edgePx).coerceIn(0.2f, 1.35f)
+                        listState.scrollBy(-maxSpeedPx * factor)
+                    }
+                    distBot in -80f..edgePx && listState.canScrollForward -> {
+                        val factor = ((edgePx - distBot) / edgePx).coerceIn(0.2f, 1.35f)
+                        listState.scrollBy(maxSpeedPx * factor)
+                    }
+                }
+            }
+            delay(16)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords -> listBoundsInRoot = coords.boundsInRoot() }
             .padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -836,9 +1157,19 @@ private fun TaskFilterPage(
 
                 item(key = "grp_$filterId:$groupName") {
                     val isGrpHover = hoveredGroup == groupName
+                    val isDraggingThisGrp = draggingGroupName == groupName
+                    val insertGrpBefore = hoveredReorderGroup?.first == groupName && hoveredReorderGroup.second
+                    val insertGrpAfter = hoveredReorderGroup?.first == groupName && !hoveredReorderGroup.second
+                    var grpHdrTopLeft by remember { mutableStateOf(Offset.Zero) }
+                    val grpHaptic = LocalHapticFeedback.current
+                    val curOnGrpStart by rememberUpdatedState(onGroupDragStart)
+                    val curOnGrpMove by rememberUpdatedState(onGroupDragMove)
+                    val curOnGrpEnd by rememberUpdatedState(onGroupDragEnd)
+                    val curOnGrpCancel by rememberUpdatedState(onGroupDragCancel)
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .alpha(if (isDraggingThisGrp) 0.35f else 1f)
                             .onGloballyPositioned { coords -> onGroupBounds(groupName, coords.boundsInRoot()) }
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (isGrpHover) pal.indigo.copy(alpha = 0.08f) else Color.Transparent)
@@ -851,9 +1182,37 @@ private fun TaskFilterPage(
                             .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (insertGrpBefore) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(pal.indigoLight)
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    val r = coords.boundsInRoot()
+                                    grpHdrTopLeft = r.topLeft
+                                    onGroupHeaderBounds(groupName, r)
+                                }
+                                .pointerInput(groupName) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { localOffset ->
+                                            grpHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            curOnGrpStart(groupName, grpHdrTopLeft + localOffset)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            curOnGrpMove(dragAmount)
+                                        },
+                                        onDragEnd = { curOnGrpEnd() },
+                                        onDragCancel = { curOnGrpCancel() }
+                                    )
+                                }
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { onToggleGroupCollapsed(groupName) }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -943,6 +1302,7 @@ private fun TaskFilterPage(
                                                 pal = pal,
                                                 s = s,
                                                 onOpen = { onOpenTask(t.id) },
+                                                onOpenPhoto = { onOpenTaskPhoto(t.id) },
                                                 onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                                                 onToggleSub = { sid -> onToggleSub(t.id, sid) },
                                                 onQuickToggleDone = { onQuickToggleDone(t) },
@@ -967,6 +1327,15 @@ private fun TaskFilterPage(
                                 }
                             }
                         }
+                        if (insertGrpAfter) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(pal.indigoLight)
+                            )
+                        }
                     }
                 }
             }
@@ -978,6 +1347,7 @@ private fun TaskFilterPage(
                     pal = pal,
                     s = s,
                     onOpen = { onOpenTask(t.id) },
+                    onOpenPhoto = { onOpenTaskPhoto(t.id) },
                     onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                     onToggleSub = { sid -> onToggleSub(t.id, sid) },
                     onQuickToggleDone = { onQuickToggleDone(t) },
@@ -1014,6 +1384,7 @@ private fun TaskCardItem(
     pal: KaizenPalette,
     s: KaizenStrings,
     onOpen: () -> Unit,
+    onOpenPhoto: () -> Unit = {},
     onToggleExpand: () -> Unit,
     onToggleSub: (String) -> Unit,
     onQuickToggleDone: () -> Unit,
@@ -1150,7 +1521,16 @@ private fun TaskCardItem(
                     }
                 }
                 if (task.images.isNotEmpty()) {
-                    Text("🖼 ${task.images.size}", color = pal.textSecondary, fontSize = 10.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(pal.indigo.copy(alpha = 0.14f))
+                            .border(1.dp, pal.indigo.copy(alpha = 0.30f), RoundedCornerShape(7.dp))
+                            .clickable { onOpenPhoto() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("🖼 ${task.images.size}", color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 if (task.links.isNotEmpty()) {
                     Text("🔗 ${task.links.size}", color = pal.textSecondary, fontSize = 10.sp)
