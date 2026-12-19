@@ -65,6 +65,37 @@ class StorageManager(context: Context) {
         }
     }
 
+
+    fun saveCollapsedGroups(groups: Set<String>) {
+        val arr = JSONArray(groups.filter { it.isNotBlank() })
+        prefs.edit().putString("kaizendo_collapsed_groups", arr.toString()).apply()
+    }
+
+    fun loadCollapsedGroups(): Set<String> {
+        val raw = prefs.getString("kaizendo_collapsed_groups", null) ?: return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun saveTaskOrder(ids: List<String>) {
+        val arr = JSONArray(ids.distinct().filter { it.isNotBlank() })
+        prefs.edit().putString("kaizendo_task_order", arr.toString()).apply()
+    }
+
+    fun loadTaskOrder(): List<String> {
+        val raw = prefs.getString("kaizendo_task_order", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun saveTasks(tasks: List<TaskItem>) {
         val arr = JSONArray(tasks.map { it.toJson() })
         prefs.edit().putString("cached_tasks", arr.toString()).apply()

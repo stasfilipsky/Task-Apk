@@ -67,6 +67,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -150,6 +162,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     val filter by vm.filter.collectAsState()
     val openTaskId by vm.openTaskId.collectAsState()
     val statsOpen by vm.statsOpen.collectAsState()
+    val collapsedGroupsSet by vm.collapsedGroups.collectAsState()
+    val isUploadingImage by vm.isUploadingImage.collectAsState()
     val toast by vm.toast.collectAsState()
     val undoAction by vm.undoAction.collectAsState()
     val celebrateEvent by vm.celebrateEvent.collectAsState()
@@ -241,15 +255,12 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         AnimatedContent(
             targetState = screenKey,
             transitionSpec = {
-                val springSpec = spring<androidx.compose.ui.unit.IntOffset>(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                val slideSpec = tween<IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
                 if (targetState != "main") {
-                    (slideInHorizontally(springSpec) { it / 3 } + fadeIn(tween(240))) togetherWith
-                        (slideOutHorizontally(springSpec) { -it / 6 } + fadeOut(tween(180)))
+                    (slideInHorizontally(slideSpec) { it / 4 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(slideSpec) { -it / 8 } + fadeOut(tween(160)))
                 } else {
-                    (slideInHorizontally(springSpec) { -it / 6 } + fadeIn(tween(220))) togetherWith
+                    (slideInHorizontally(slideSpec) { -it / 8 } + fadeIn(tween(200))) togetherWith
                         (slideOutHorizontally(springSpec) { it / 3 } + fadeOut(tween(180)))
                 }
             },
@@ -260,6 +271,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                     ProgressStatsScreen(
                         tasks = tasks,
                         knownGroups = knownGroups,
+                        collapsedGroups = collapsedGroupsSet,
+                        onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
                         pal = pal,
                         s = s,
                         onBack = { vm.openStats(false) }
@@ -282,7 +295,9 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         onMoveSub = { subId, delta -> vm.moveSubtask(openTask.id, subId, delta) },
                         onDeleteSub = { subId -> vm.deleteSubtask(openTask.id, subId) },
                         onAddLog = { note -> vm.addLog(openTask.id, note) },
-                        onUploadImage = { uri -> vm.uploadImage(openTask.id, uri) },
+                        isUploadingImage = isUploadingImage,
+                        onUploadImage = { uri, replaceIdx -> vm.uploadImage(openTask.id, uri, replaceIdx) },
+                        onDeleteImage = { idx -> vm.deleteImage(openTask.id, idx) },
                         onShowToast = { msg -> vm.showToast(msg) }
                     )
                 }
@@ -575,6 +590,8 @@ private fun KaizenSplashScreen(pal: KaizenPalette, s: KaizenStrings) {
 private fun MainTasksScreen(
     tasks: List<TaskItem>,
     knownGroups: List<String>,
+    collapsedGroups: Set<String>,
+    onToggleGroupCollapsed: (String) -> Unit,
     filter: String,
     isSyncing: Boolean,
     isOffline: Boolean,
@@ -596,7 +613,6 @@ private fun MainTasksScreen(
     val tabOrder = remember { listOf("all", "planned", "in_progress", "done") }
     val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
     var search by remember { mutableStateOf("") }
-    val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
     val scope = rememberCoroutineScope()
 
@@ -752,26 +768,73 @@ private fun MainTasksScreen(
                 }
 
                 // Tappable Hero Progress Card -> Opens Full Analytics Screen
+                val todayStr = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
+                val overdueCnt = remember(tasks) {
+                    tasks.count { t ->
+                        t.status != "Готово" && t.status != "Архів" &&
+                            t.due.length >= 10 && t.due.take(10) < todayStr
+                    }
+                }
+                val isAllDoneHero = allSubs.isNotEmpty() && totalPct == 100 && activeCount == 0
+                val heroBg = if (isAllDoneHero) {
+                    Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7)))
+                } else pal.heroBrush
+                val heroBorderColor = when {
+                    isAllDoneHero -> Color(0xFF6EE7B7).copy(alpha = 0.85f)
+                    overdueCnt > 0 -> Color(0xFFFB923C).copy(alpha = 0.78f)
+                    else -> Color.White.copy(alpha = 0.22f)
+                }
+                val animHeroPct by animateFloatAsState(
+                    targetValue = totalPct.toFloat(),
+                    animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                    label = "heroRingPct"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(pal.heroBrush)
+                        .background(heroBg)
+                        .border(1.dp, heroBorderColor, RoundedCornerShape(20.dp))
                         .clickable { onOpenStats() }
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 s.totalProgress.uppercase(),
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = Color.White.copy(alpha = 0.88f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp
                             )
-                            Icon(Icons.Rounded.BarChart, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.BarChart, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(14.dp))
+                            if (isAllDoneHero) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.22f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (s.isEn) "All done!" else "Все виконано!", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else if (overdueCnt > 0) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xFFFB7185).copy(alpha = 0.28f))
+                                        .border(1.dp, Color(0xFFFDA4AF).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        (if (s.isEn) "Overdue: " else "Прострочено: ") + overdueCnt,
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                         Text(
                             s.ofSubtasks(doneSubs, allSubs.size),
@@ -780,20 +843,31 @@ private fun MainTasksScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            s.activeTasks(activeCount) + "  ›",
+                            if (isAllDoneHero) (if (s.isEn) "Clean slate · Stats ›" else "Усі задачі закрито · Статистика ›")
+                            else s.activeTasks(activeCount) + "  ›",
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 11.sp
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("$totalPct%", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Box(modifier = Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.size(58.dp)) {
+                            val sw = 5.5.dp.toPx()
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.22f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = sw, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -90f,
+                                sweepAngle = (animHeroPct / 100f) * 360f,
+                                useCenter = false,
+                                style = Stroke(width = sw, cap = StrokeCap.Round)
+                            )
+                        }
+                        Text("${animHeroPct.roundToInt()}%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
 
@@ -930,6 +1004,7 @@ private fun MainTasksScreen(
                     search = search,
                     groupBy = groupBy,
                     collapsedGroups = collapsedGroups,
+                    onToggleGroupCollapsed = onToggleGroupCollapsed,
                     expandedTaskIds = expandedTaskIds,
                     pal = pal,
                     s = s,
@@ -975,6 +1050,7 @@ private fun MainTasksScreen(
                         search = search,
                         groupBy = groupBy,
                         collapsedGroups = collapsedGroups,
+                    onToggleGroupCollapsed = onToggleGroupCollapsed,
                         expandedTaskIds = expandedTaskIds,
                         pal = pal,
                         s = s,
@@ -1012,19 +1088,26 @@ private fun MainTasksScreen(
 
         // Floating Drag Ghost Card
         draggedTask?.let { dt ->
+            var ghostSize by remember { mutableStateOf(IntSize.Zero) }
+            val ghostScale by animateFloatAsState(
+                targetValue = if (hoveredStatus != null) 0.62f else 0.88f,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                label = "ghostScale"
+            )
             Box(
                 modifier = Modifier
+                    .onSizeChanged { ghostSize = it }
                     .offset {
                         IntOffset(
-                            (dragPosInRoot.x - 130f).roundToInt(),
-                            (dragPosInRoot.y - 54f).roundToInt()
+                            (dragPosInRoot.x - ghostSize.width / 2f).roundToInt(),
+                            (dragPosInRoot.y - ghostSize.height / 2f).roundToInt()
                         )
                     }
                     .graphicsLayer {
-                        scaleX = 0.78f
-                        scaleY = 0.78f
-                        alpha = 0.94f
-                        shadowElevation = 18f
+                        scaleX = ghostScale
+                        scaleY = ghostScale
+                        alpha = if (hoveredStatus != null) 0.9f else 0.96f
+                        shadowElevation = 22f
                     }
                     .width(260.dp)
                     .clip(RoundedCornerShape(18.dp))
@@ -1071,7 +1154,8 @@ private fun TaskFilterPage(
     knownGroups: List<String>,
     search: String,
     groupBy: Boolean,
-    collapsedGroups: MutableMap<String, Boolean>,
+    collapsedGroups: Set<String>,
+    onToggleGroupCollapsed: (String) -> Unit,
     expandedTaskIds: MutableMap<String, Boolean>,
     pal: KaizenPalette,
     s: KaizenStrings,
@@ -1142,7 +1226,7 @@ private fun TaskFilterPage(
             }
         } else if (groupBy) {
             groupedMap.forEach { (groupName, groupTasks) ->
-                val collapsed = collapsedGroups[groupName] == true
+                val collapsed = collapsedGroups.contains(groupName)
                 val gDone = groupTasks.sumOf { it.subtasks.count { sub -> sub.done } }
                 val gTot = groupTasks.sumOf { it.subtasks.size }
 
@@ -1167,7 +1251,7 @@ private fun TaskFilterPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { collapsedGroups[groupName] = !collapsed }
+                                .clickable { onToggleGroupCollapsed(groupName) }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -1793,7 +1877,9 @@ private fun TaskDetailScreen(
     onMoveSub: (String, Int) -> Unit,
     onDeleteSub: (String) -> Unit,
     onAddLog: (String) -> Unit,
-    onUploadImage: (android.net.Uri) -> Unit,
+    isUploadingImage: Boolean,
+    onUploadImage: (android.net.Uri, Int) -> Unit,
+    onDeleteImage: (Int) -> Unit,
     onShowToast: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -1815,8 +1901,14 @@ private fun TaskDetailScreen(
     var showDuePicker by remember { mutableStateOf(false) }
     var showRemindPicker by remember { mutableStateOf(false) }
 
+    var pendingReplacePhotoIdx by remember { mutableStateOf(-1) }
+    var lightboxPhotoIdx by remember { mutableStateOf(-1) }
+    var deletePhotoConfirmIdx by remember { mutableStateOf(-1) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) onUploadImage(uri)
+        if (uri != null) {
+            onUploadImage(uri, pendingReplacePhotoIdx)
+            pendingReplacePhotoIdx = -1
+        }
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -1964,7 +2056,21 @@ private fun TaskDetailScreen(
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 96.dp, max = 160.dp),
+                            .heightIn(min = 96.dp, max = 160.dp)
+                            .nestedScroll(remember {
+                                object : NestedScrollConnection {
+                                    override fun onPostScroll(
+                                        consumed: Offset,
+                                        available: Offset,
+                                        source: NestedScrollSource
+                                    ): Offset = Offset(0f, available.y)
+
+                                    override suspend fun onPostFling(
+                                        consumed: Velocity,
+                                        available: Velocity
+                                    ): Velocity = Velocity(0f, available.y)
+                                }
+                            }),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = pal.textPrimary,
@@ -1976,19 +2082,49 @@ private fun TaskDetailScreen(
                         )
                     )
                     if (showFullDesc) {
-                        AlertDialog(
+                        Dialog(
                             onDismissRequest = { showFullDesc = false },
-                            containerColor = pal.card,
-                            shape = RoundedCornerShape(22.dp),
-                            title = { Text(s.descLbl, color = pal.textPrimary, fontWeight = FontWeight.ExtraBold) },
-                            text = {
+                            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(pal.bg)
+                                    .systemBarsPadding()
+                                    .imePadding()
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(pal.card)
+                                        .border(1.dp, pal.border)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(onClick = { showFullDesc = false }) {
+                                        Icon(Icons.Rounded.Close, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(s.cancel, color = pal.textSecondary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text(s.descLbl.uppercase(), color = pal.indigoLight, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Button(
+                                        onClick = { showFullDesc = false },
+                                        colors = ButtonDefaults.buttonColors(containerColor = pal.indigo),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                    ) { Text(s.saveShort, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
                                 OutlinedTextField(
                                     value = description,
                                     onValueChange = { description = it },
-                                    placeholder = { Text(s.descPh, fontSize = 12.sp) },
+                                    placeholder = { Text(s.descPh, fontSize = 13.sp) },
                                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                    modifier = Modifier.fillMaxWidth().height(280.dp),
-                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .padding(14.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = pal.textPrimary,
                                         unfocusedTextColor = pal.textPrimary,
@@ -1998,15 +2134,8 @@ private fun TaskDetailScreen(
                                         unfocusedContainerColor = pal.inputBg
                                     )
                                 )
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = { showFullDesc = false },
-                                    colors = ButtonDefaults.buttonColors(containerColor = pal.indigo),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text(s.saveShort, color = Color.White, fontWeight = FontWeight.Bold) }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -2049,22 +2178,33 @@ private fun TaskDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = project,
-                            onValueChange = { project = it },
-                            label = { Text(s.projectLbl, fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = pal.textPrimary,
-                                unfocusedTextColor = pal.textPrimary,
-                                focusedBorderColor = pal.indigoLight,
-                                unfocusedBorderColor = pal.border,
-                                focusedContainerColor = pal.inputBg,
-                                unfocusedContainerColor = pal.inputBg
-                            )
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(s.projectLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(pal.inputBg)
+                                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                BasicTextField(
+                                    value = project,
+                                    onValueChange = { project = it },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        color = pal.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(pal.indigoLight),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(s.groupLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
@@ -2387,10 +2527,14 @@ private fun TaskDetailScreen(
                             Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(pal.indigo.copy(alpha = 0.16f))
-                                .clickable { imagePicker.launch("image/*") }
+                                .clickable(enabled = !isUploadingImage) { pendingReplacePhotoIdx = -1; imagePicker.launch("image/*") }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text(s.addPhoto, color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (isUploadingImage) {
+                                CircularProgressIndicator(color = pal.indigoLight, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            } else {
+                                Text(s.addPhoto, color = pal.indigoLight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -2412,20 +2556,154 @@ private fun TaskDetailScreen(
                             }
                         }
                         if (task.images.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(task.images) { img ->
-                                    AsyncImage(
-                                        model = img.url,
-                                        contentDescription = img.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(84.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                                    )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(task.images.size) { idx ->
+                                    val img = task.images[idx]
+                                    Box(
+                                        Modifier
+                                            .size(92.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(1.dp, pal.border, RoundedCornerShape(14.dp))
+                                            .clickable { lightboxPhotoIdx = idx }
+                                    ) {
+                                        AsyncImage(
+                                            model = img.url,
+                                            contentDescription = img.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Row(
+                                            Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.Black.copy(alpha = 0.65f))
+                                                    .clickable { pendingReplacePhotoIdx = idx; imagePicker.launch("image/*") },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                            }
+                                            Box(
+                                                Modifier
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.Black.copy(alpha = 0.65f))
+                                                    .clickable { deletePhotoConfirmIdx = idx },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Delete, null, tint = Color(0xFFFDA4AF), modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+                    if (lightboxPhotoIdx in task.images.indices) {
+                        val curImg = task.images[lightboxPhotoIdx]
+                        Dialog(
+                            onDismissRequest = { lightboxPhotoIdx = -1 },
+                            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xF0020617))
+                                    .systemBarsPadding()
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(onClick = { lightboxPhotoIdx = -1 }) {
+                                        Icon(Icons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (s.isEn) "Close" else "Закрити", color = Color.White)
+                                    }
+                                    Text(
+                                        "${lightboxPhotoIdx + 1} / ${task.images.size}",
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.width(64.dp))
+                                }
+                                Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
+                                    AsyncImage(
+                                        model = curImg.url,
+                                        contentDescription = curImg.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            pendingReplacePhotoIdx = lightboxPhotoIdx
+                                            lightboxPhotoIdx = -1
+                                            imagePicker.launch("image/*")
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = pal.indigo),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text(if (s.isEn) "Replace" else "Замінити", color = Color.White, fontWeight = FontWeight.Bold) }
+                                    Button(
+                                        onClick = {
+                                            deletePhotoConfirmIdx = lightboxPhotoIdx
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = pal.rose),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text(if (s.isEn) "Delete" else "Видалити", color = Color.White, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                    }
+                    if (deletePhotoConfirmIdx in task.images.indices) {
+                        val delImg = task.images[deletePhotoConfirmIdx]
+                        AlertDialog(
+                            onDismissRequest = { deletePhotoConfirmIdx = -1 },
+                            containerColor = pal.card,
+                            shape = RoundedCornerShape(22.dp),
+                            title = { Text(if (s.isEn) "Delete photo?" else "Видалити фото?", color = pal.textPrimary, fontWeight = FontWeight.ExtraBold) },
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    AsyncImage(
+                                        model = delImg.url,
+                                        contentDescription = delImg.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Text(delImg.name, color = pal.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { deletePhotoConfirmIdx = -1 }) {
+                                    Text(s.cancel, color = pal.textSecondary)
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val idxToDel = deletePhotoConfirmIdx
+                                        deletePhotoConfirmIdx = -1
+                                        lightboxPhotoIdx = -1
+                                        onDeleteImage(idxToDel)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = pal.rose),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { Text(if (s.isEn) "Delete" else "Видалити", color = Color.White, fontWeight = FontWeight.Bold) }
+                            }
+                        )
+                    }
                     }
                 }
             }

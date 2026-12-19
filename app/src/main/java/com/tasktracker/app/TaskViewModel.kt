@@ -4,6 +4,11 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +71,60 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _celebrateEvent = MutableStateFlow<Long?>(null)
     val celebrateEvent: StateFlow<Long?> = _celebrateEvent.asStateFlow()
+
+    private val _collapsedGroups = MutableStateFlow(storage.loadCollapsedGroups())
+    val collapsedGroups: StateFlow<Set<String>> = _collapsedGroups.asStateFlow()
+
+    private val _isUploadingImage = MutableStateFlow(false)
+    val isUploadingImage: StateFlow<Boolean> = _isUploadingImage.asStateFlow()
+
+    fun toggleGroupCollapsed(group: String) {
+        val cur = _collapsedGroups.value.toMutableSet()
+        if (cur.contains(group)) cur.remove(group) else cur.add(group)
+        _collapsedGroups.value = cur
+        storage.saveCollapsedGroups(cur)
+    }
+
+    fun reorderGroups(fromGroup: String, toGroup: String, insertBefore: Boolean) {
+        if (fromGroup == toGroup) return
+        val list = _knownGroups.value.toMutableList()
+        if (!list.contains(fromGroup)) list.add(fromGroup)
+        list.remove(fromGroup)
+        var targetIdx = list.indexOf(toGroup)
+        if (targetIdx < 0) targetIdx = list.size
+        if (!insertBefore) targetIdx++
+        list.add(targetIdx.coerceIn(0, list.size), fromGroup)
+        _knownGroups.value = list
+        storage.saveKnownGroups(list)
+    }
+
+    fun reorderTask(taskId: String, targetTaskId: String, insertBefore: Boolean) {
+        if (taskId == targetTaskId) return
+        val list = _tasks.value.toMutableList()
+        val srcIdx = list.indexOfFirst { it.id == taskId }
+        val tgtIdxOriginal = list.indexOfFirst { it.id == targetTaskId }
+        if (srcIdx < 0 || tgtIdxOriginal < 0) return
+        val oldGroup = list[srcIdx].group
+        val targetGroup = list[tgtIdxOriginal].group
+        val moved = list.removeAt(srcIdx).copy(group = targetGroup)
+        var tgtIdx = list.indexOfFirst { it.id == targetTaskId }
+        if (tgtIdx < 0) tgtIdx = list.size
+        if (!insertBefore) tgtIdx++
+        list.add(tgtIdx.coerceIn(0, list.size), moved)
+        storage.saveTaskOrder(list.map { it.id })
+        commitLocal(list)
+        if (moved.group != oldGroup) {
+            pushOrQueue("saveTask", JSONObject().apply { put("task", moved.toJson()) })
+        }
+    }
+
+    fun deleteImage(taskId: String, index: Int) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        if (index !in current.images.indices) return
+        val next = current.images.toMutableList().apply { removeAt(index) }
+        updateTask(current.copy(images = next))
+        showToast(if (s().isEn) "Photo deleted" else "Фото видалено")
+    }
 
     init {
         ReminderManager.reconcileAll(appCtx, _tasks.value)
@@ -395,7 +454,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         pushOrQueue("addLog", JSONObject().apply { put("log", log.toJson()) })
     }
 
-    fun uploadImage(taskId: String, uri: Uri) {
+    fun uploadImage(taskId: String, uri: Uri, replaceIndex: Int = -1) {
         val current = _tasks.value.find { it.id == taskId } ?: return
         val url = storage.apiUrl
         val token = storage.token
@@ -404,24 +463,59 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            _isUploadingImage.value = true
             try {
-                val bytes = appCtx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val b64 = withContext(Dispatchers.IO) {
+                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    appCtx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, optsBounds)
+                    }
+                    var sample = 1
+                    val maxDim = 1280
+                    while ((optsBounds.outWidth / sample) > maxDim * 2 || (optsBounds.outHeight / sample) > maxDim * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val rawBmp = appCtx.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    } ?: return@withContext null
+                    val w = rawBmp.width
+                    val h = rawBmp.height
+                    val scaled = if (w > maxDim || h > maxDim) {
+                        val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+                        Bitmap.createScaledBitmap(rawBmp, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
+                    } else rawBmp
+                    val baos = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    if (scaled !== rawBmp) rawBmp.recycle()
+                    scaled.recycle()
+                    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                } ?: return@launch
+
                 val name = "kaizendo_${System.currentTimeMillis()}.jpg"
-                val res = ApiClient.post(url, token, "uploadImage", JSONObject().apply {
-                    put("fileName", name)
-                    put("mimeType", "image/jpeg")
-                    put("base64Data", b64)
-                })
+                val res = withContext(Dispatchers.IO) {
+                    ApiClient.post(url, token, "uploadImage", JSONObject().apply {
+                        put("fileName", name)
+                        put("mimeType", "image/jpeg")
+                        put("base64Data", b64)
+                    })
+                }
                 val imgObj = res.optJSONObject("image")
                 val imgUrl = imgObj?.optString("url", "")?.ifBlank { res.optString("url", "") } ?: res.optString("url", "")
                 if (imgUrl.isNotBlank()) {
-                    val updated = current.copy(images = current.images + ImageItem(name, imgUrl))
-                    updateTask(updated)
+                    val fresh = _tasks.value.find { it.id == taskId } ?: current
+                    val newItem = ImageItem(name, imgUrl)
+                    val newImgs = fresh.images.toMutableList()
+                    if (replaceIndex in newImgs.indices) newImgs[replaceIndex] = newItem else newImgs.add(newItem)
+                    updateTask(fresh.copy(images = newImgs))
                     showToast(s().savedToast)
+                } else {
+                    showToast(s().offline)
                 }
             } catch (_: Exception) {
                 showToast(s().offline)
+            } finally {
+                _isUploadingImage.value = false
             }
         }
     }

@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val ciKeystorePath = System.getenv("KEYSTORE_PATH")
+val hasCiKeystore = !ciKeystorePath.isNullOrBlank() && file(ciKeystorePath).exists()
+
 android {
     namespace = "com.tasktracker.app"
     compileSdk = 34
@@ -11,13 +15,32 @@ android {
         applicationId = "com.tasktracker.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciVersionCode
+        versionName = "1.2.$ciVersionCode"
+    }
+
+    signingConfigs {
+        if (hasCiKeystore) {
+            create("fixed") {
+                storeFile = file(ciKeystorePath!!)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            if (hasCiKeystore) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (hasCiKeystore) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
         }
     }
     compileOptions {

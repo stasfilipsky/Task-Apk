@@ -22,6 +22,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.style.TextDecoration
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -183,9 +191,20 @@ fun KaizenDateTimePickerDialog(
                             .background(pal.cardSoft)
                             .border(1.dp, pal.border, RoundedCornerShape(10.dp))
                             .clickable {
-                                if (month == 0) { month = 11; year-- } else month--
-                                val maxD = Calendar.getInstance().apply { set(year, month, 1) }.getActualMaximum(Calendar.DAY_OF_MONTH)
-                                if (day > maxD) day = maxD
+                                val curY = todayCal.get(Calendar.YEAR)
+                                val curM = todayCal.get(Calendar.MONTH)
+                                val nextM = if (month == 0) 11 else month - 1
+                                val nextY = if (month == 0) year - 1 else year
+                                if (!dateOnly && (nextY < curY || (nextY == curY && nextM < curM))) {
+                                    // Do not allow navigating to past months for reminders
+                                } else {
+                                    year = nextY; month = nextM
+                                    val maxD = Calendar.getInstance().apply { set(year, month, 1) }.getActualMaximum(Calendar.DAY_OF_MONTH)
+                                    if (day > maxD) day = maxD
+                                    if (!dateOnly && year == curY && month == curM && day < todayCal.get(Calendar.DAY_OF_MONTH)) {
+                                        day = todayCal.get(Calendar.DAY_OF_MONTH)
+                                    }
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Rounded.ChevronLeft, null, tint = pal.textPrimary, modifier = Modifier.size(18.dp)) }
@@ -229,7 +248,15 @@ fun KaizenDateTimePickerDialog(
                                 val cellIdx = row * 7 + col
                                 val d = cellIdx - offset + 1
                                 if (d in 1..daysInMonth) {
-                                    val selected = d == day
+                                    val cellCal = Calendar.getInstance().apply {
+                                        set(year, month, d, 0, 0, 0); set(Calendar.MILLISECOND, 0)
+                                    }
+                                    val todayZero = Calendar.getInstance().apply {
+                                        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+                                        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                                    }
+                                    val isPastDay = !dateOnly && cellCal.before(todayZero)
+                                    val selected = d == day && !isPastDay
                                     val isToday = isThisMonth && d == todayCal.get(Calendar.DAY_OF_MONTH)
                                     Box(
                                         modifier = Modifier
@@ -237,19 +264,21 @@ fun KaizenDateTimePickerDialog(
                                             .aspectRatio(1.1f)
                                             .padding(2.dp)
                                             .clip(RoundedCornerShape(10.dp))
+                                            .alpha(if (isPastDay) 0.28f else 1f)
                                             .background(if (selected) pal.indigo else Color.Transparent)
                                             .then(
                                                 if (!selected && isToday) Modifier.border(1.dp, pal.indigoLight, RoundedCornerShape(10.dp))
                                                 else Modifier
                                             )
-                                            .clickable { day = d },
+                                            .then(if (!isPastDay) Modifier.clickable { day = d } else Modifier),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             "$d",
-                                            color = if (selected) Color.White else if (isToday) pal.indigoLight else pal.textPrimary,
+                                            color = if (selected) Color.White else if (isToday) pal.indigoLight else if (isPastDay) pal.textSecondary else pal.textPrimary,
                                             fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (isPastDay) TextDecoration.LineThrough else TextDecoration.None
                                         )
                                     }
                                 } else {
@@ -260,48 +289,45 @@ fun KaizenDateTimePickerDialog(
                     }
                 }
 
-                // Time Picker Block (datetime only)
+                // Swipeable Wheel Time Picker (hours 00-23, minutes 00-59; no arrows, no :00/:15/:30/:45)
+                var pastTimeError by remember { mutableStateOf(false) }
                 if (!dateOnly) {
-                    Column(
+                    Box(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(pal.cardSoft)
                             .border(1.dp, pal.border, RoundedCornerShape(16.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(vertical = 8.dp, horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
                     ) {
+                        // Highlight band behind selected center row
+                        Box(
+                            Modifier
+                                .width(170.dp)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(pal.indigo.copy(alpha = 0.14f))
+                                .border(1.dp, pal.indigoLight.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        )
                         Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TimeStepper(hour, pal, onInc = { hour = (hour + 1) % 24 }, onDec = { hour = (hour + 23) % 24 })
-                            Text(" : ", color = pal.indigoLight, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            TimeStepper(minute, pal, onInc = { minute = (minute + 5) % 60 }, onDec = { minute = (minute + 55) % 60 })
+                            KaizenWheelPicker(count = 24, selected = hour, pal = pal, onSelect = { hour = it; pastTimeError = false })
+                            Text(":", color = pal.indigoLight, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                            KaizenWheelPicker(count = 60, selected = minute, pal = pal, onSelect = { minute = it; pastTimeError = false })
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0, 15, 30, 45).forEach { m ->
-                                val active = minute == m
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) pal.indigo else pal.card)
-                                        .border(1.dp, if (active) pal.indigo else pal.border, RoundedCornerShape(8.dp))
-                                        .clickable { minute = m }
-                                        .padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        ":%02d".format(m),
-                                        color = if (active) Color.White else pal.textSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
+                    }
+                    if (pastTimeError) {
+                        Text(
+                            if (s.isEn) "Pick a future date and time" else "Цей час уже минув — обери майбутній час",
+                            color = pal.rose,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
 
@@ -324,12 +350,18 @@ fun KaizenDateTimePickerDialog(
                             .clip(RoundedCornerShape(12.dp))
                             .background(pal.indigo)
                             .clickable {
-                                val res = if (dateOnly) {
-                                    "%04d-%02d-%02d".format(year, month + 1, day)
+                                if (dateOnly) {
+                                    onConfirm("%04d-%02d-%02d".format(year, month + 1, day))
                                 } else {
-                                    "%04d-%02d-%02dT%02d:%02d".format(year, month + 1, day, hour, minute)
+                                    val chosen = Calendar.getInstance().apply {
+                                        set(year, month, day, hour, minute, 0); set(Calendar.MILLISECOND, 0)
+                                    }
+                                    if (chosen.timeInMillis <= System.currentTimeMillis()) {
+                                        pastTimeError = true
+                                    } else {
+                                        onConfirm("%04d-%02d-%02dT%02d:%02d".format(year, month + 1, day, hour, minute))
+                                    }
                                 }
-                                onConfirm(res)
                             }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
@@ -341,6 +373,59 @@ fun KaizenDateTimePickerDialog(
 }
 
 @Composable
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun KaizenWheelPicker(
+    count: Int,
+    selected: Int,
+    pal: KaizenPalette,
+    onSelect: (Int) -> Unit
+) {
+    val itemHeight = 42.dp
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = selected.coerceIn(0, count - 1))
+    val fling = rememberSnapFlingBehavior(lazyListState = state)
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { idx ->
+                if (idx in 0 until count) onSelect(idx)
+            }
+    }
+
+    LazyColumn(
+        state = state,
+        flingBehavior = fling,
+        contentPadding = PaddingValues(vertical = itemHeight),
+        modifier = Modifier
+            .width(68.dp)
+            .height(itemHeight * 3)
+    ) {
+        items(count) { i ->
+            val isSel = i == selected
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .clickable {
+                        onSelect(i)
+                        scope.launch { state.animateScrollToItem(i) }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "%02d".format(i),
+                    color = if (isSel) pal.indigoLight else pal.textSecondary.copy(alpha = 0.42f),
+                    fontSize = if (isSel) 20.sp else 15.sp,
+                    fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
 private fun TimeStepper(value: Int, pal: KaizenPalette, onInc: () -> Unit, onDec: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(
