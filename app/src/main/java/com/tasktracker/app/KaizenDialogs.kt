@@ -372,8 +372,6 @@ fun KaizenDateTimePickerDialog(
     }
 }
 
-@Composable
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KaizenWheelPicker(
@@ -423,42 +421,6 @@ private fun KaizenWheelPicker(
                 )
             }
         }
-    }
-}
-
-private fun TimeStepper(value: Int, pal: KaizenPalette, onInc: () -> Unit, onDec: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(
-            Modifier
-                .width(44.dp)
-                .height(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(pal.card)
-                .clickable(onClick = onInc),
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Rounded.KeyboardArrowUp, null, tint = pal.textPrimary, modifier = Modifier.size(18.dp)) }
-
-        Box(
-            Modifier
-                .width(52.dp)
-                .height(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(pal.indigo.copy(alpha = 0.16f))
-                .border(1.dp, pal.indigoLight.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("%02d".format(value), color = pal.indigoLight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        }
-
-        Box(
-            Modifier
-                .width(44.dp)
-                .height(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(pal.card)
-                .clickable(onClick = onDec),
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Rounded.KeyboardArrowDown, null, tint = pal.textPrimary, modifier = Modifier.size(18.dp)) }
     }
 }
 
