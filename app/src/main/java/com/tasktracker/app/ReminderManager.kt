@@ -130,8 +130,8 @@ object ReminderManager {
             } else {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
-        } catch (_: SecurityException) {
-            am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } catch (_: Throwable) {
+            try { am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi) } catch (_: Throwable) {}
         }
     }
 
@@ -158,7 +158,11 @@ object ReminderManager {
     }
 
     fun reconcileAll(context: Context, tasks: List<TaskItem>) {
-        ensureChannel(context)
-        tasks.forEach { schedule(context, it) }
+        try {
+            ensureChannel(context)
+            tasks.forEach {
+                try { schedule(context, it) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
     }
 }

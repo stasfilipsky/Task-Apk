@@ -1340,7 +1340,7 @@ private fun TaskFilterPage(
                 }
             }
         } else {
-            items(filtered, key = { "$filterId:${it.id}" }) { t ->
+            items(filtered.distinctBy { it.id }, key = { "$filterId:${it.id}" }) { t ->
                 TaskCardItem(
                     task = t,
                     expanded = expandedTaskIds[t.id] == true,

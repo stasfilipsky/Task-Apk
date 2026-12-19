@@ -168,10 +168,10 @@ data class TaskItem(
                 due = obj.optString("due"),
                 remindAt = rem,
                 description = obj.optString("description"),
-                links = (0 until linksArr.length()).map { LinkItem.fromJson(linksArr.getJSONObject(it)) },
-                images = (0 until imagesArr.length()).map { ImageItem.fromJson(imagesArr.getJSONObject(it)) },
-                subtasks = (0 until subsArr.length()).map { SubtaskItem.fromJson(subsArr.getJSONObject(it)) },
-                logs = (0 until logsArr.length()).map { LogItem.fromJson(logsArr.getJSONObject(it)) }
+                links = (0 until linksArr.length()).mapNotNull { linksArr.optJSONObject(it)?.let(LinkItem::fromJson) },
+                images = (0 until imagesArr.length()).mapNotNull { imagesArr.optJSONObject(it)?.let(ImageItem::fromJson) },
+                subtasks = (0 until subsArr.length()).mapNotNull { subsArr.optJSONObject(it)?.let(SubtaskItem::fromJson) },
+                logs = (0 until logsArr.length()).mapNotNull { logsArr.optJSONObject(it)?.let(LogItem::fromJson) }
             )
         }
     }

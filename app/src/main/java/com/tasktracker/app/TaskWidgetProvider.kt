@@ -11,15 +11,17 @@ import android.widget.RemoteViews
 
 object WidgetUpdater {
     fun refreshAll(context: Context) {
-        val mgr = AppWidgetManager.getInstance(context)
-        val listIds = mgr.getAppWidgetIds(ComponentName(context, TaskWidgetProvider::class.java))
-        if (listIds.isNotEmpty()) TaskWidgetProvider.updateWidgets(context, mgr, listIds)
+        try {
+            val mgr = AppWidgetManager.getInstance(context)
+            val listIds = mgr.getAppWidgetIds(ComponentName(context, TaskWidgetProvider::class.java))
+            if (listIds.isNotEmpty()) TaskWidgetProvider.updateWidgets(context, mgr, listIds)
 
-        val progIds = mgr.getAppWidgetIds(ComponentName(context, ProgressWidgetProvider::class.java))
-        if (progIds.isNotEmpty()) ProgressWidgetProvider.updateWidgets(context, mgr, progIds)
+            val progIds = mgr.getAppWidgetIds(ComponentName(context, ProgressWidgetProvider::class.java))
+            if (progIds.isNotEmpty()) ProgressWidgetProvider.updateWidgets(context, mgr, progIds)
 
-        val chkIds = mgr.getAppWidgetIds(ComponentName(context, ChecklistWidgetProvider::class.java))
-        if (chkIds.isNotEmpty()) ChecklistWidgetProvider.updateWidgets(context, mgr, chkIds)
+            val chkIds = mgr.getAppWidgetIds(ComponentName(context, ChecklistWidgetProvider::class.java))
+            if (chkIds.isNotEmpty()) ChecklistWidgetProvider.updateWidgets(context, mgr, chkIds)
+        } catch (_: Throwable) {}
     }
 
     fun openAppPendingIntent(context: Context, reqCode: Int, taskId: String? = null, openNew: Boolean = false): PendingIntent {

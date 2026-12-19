@@ -92,6 +92,16 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenNew = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val appCtxForCrash = applicationContext
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val sw = java.io.StringWriter()
+                e.printStackTrace(java.io.PrintWriter(sw))
+                StorageManager(appCtxForCrash).lastCrashLog = sw.toString().take(2000)
+            } catch (_: Throwable) {}
+            prevHandler?.uncaughtException(t, e)
+        }
         super.onCreate(savedInstanceState)
         handleIntent(intent)
 
@@ -485,6 +495,45 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         // Confetti / Salute Celebration Overlay
         celebrateEvent?.let { seed ->
             ConfettiOverlay(seed = seed)
+        }
+
+        // Diagnostic Crash Log Dialog (only if previous launch hit an uncaught error)
+        var crashLogText by remember { mutableStateOf(vm.storage.lastCrashLog) }
+        if (crashLogText.isNotBlank()) {
+            val clipCtx = LocalContext.current
+            AlertDialog(
+                onDismissRequest = {
+                    vm.storage.lastCrashLog = ""
+                    crashLogText = ""
+                },
+                title = { Text(if (s.isEn) "Previous crash log" else "Лог попередньої помилки", fontWeight = FontWeight.Bold) },
+                text = {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0F172A))
+                            .padding(10.dp)
+                    ) {
+                        Text(crashLogText, color = Color(0xFFFCA5A5), fontSize = 10.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cm = clipCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("KaizenDO Crash", crashLogText))
+                        vm.showToast(if (s.isEn) "Copied" else "Скопійовано")
+                    }) { Text(if (s.isEn) "Copy" else "Скопіювати") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        vm.storage.lastCrashLog = ""
+                        crashLogText = ""
+                    }) { Text(if (s.isEn) "Close" else "Закрити") }
+                }
+            )
         }
 
         // Clean Animated Splash Screen Overlay

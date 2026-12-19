@@ -38,12 +38,14 @@ class StorageManager(context: Context) {
         return kg.generateKey()
     }
 
-    private fun encryptToken(plain: String): String {
+    private fun encryptToken(plain: String): String? = try {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateTokenKey())
         val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
         val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-        return "$iv:$ct"
+        "$iv:$ct"
+    } catch (_: Throwable) {
+        null
     }
 
     private fun decryptToken(encoded: String): String {
@@ -55,7 +57,7 @@ class StorageManager(context: Context) {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ""
         }
     }
@@ -70,10 +72,13 @@ class StorageManager(context: Context) {
             val legacy = prefs.getString("api_token", "") ?: ""
             if (legacy.isNotBlank()) {
                 val trimmed = legacy.trim()
-                prefs.edit()
-                    .putString("api_token_enc", encryptToken(trimmed))
-                    .remove("api_token")
-                    .apply()
+                val encNew = encryptToken(trimmed)
+                if (encNew != null) {
+                    prefs.edit()
+                        .putString("api_token_enc", encNew)
+                        .remove("api_token")
+                        .apply()
+                }
                 return trimmed
             }
             return ""
@@ -83,10 +88,18 @@ class StorageManager(context: Context) {
             if (clean.isEmpty()) {
                 prefs.edit().remove("api_token_enc").remove("api_token").apply()
             } else {
-                prefs.edit()
-                    .putString("api_token_enc", encryptToken(clean))
-                    .remove("api_token")
-                    .apply()
+                val encNew = encryptToken(clean)
+                if (encNew != null) {
+                    prefs.edit()
+                        .putString("api_token_enc", encNew)
+                        .remove("api_token")
+                        .apply()
+                } else {
+                    prefs.edit()
+                        .putString("api_token", clean)
+                        .remove("api_token_enc")
+                        .apply()
+                }
             }
         }
 
@@ -180,8 +193,8 @@ class StorageManager(context: Context) {
         val raw = prefs.getString("cached_tasks", null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
-        } catch (e: Exception) {
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { obj -> TaskItem.fromJson(obj) } }
+        } catch (_: Throwable) {
             emptyList()
         }
     }
@@ -308,6 +321,10 @@ class StorageManager(context: Context) {
         val map = loadStringMap("kaizendo_last_remind_at")
         if (map.remove(taskId) != null) saveStringMap("kaizendo_last_remind_at", map)
     }
+
+    var lastCrashLog: String
+        get() = prefs.getString("last_crash_log", "") ?: ""
+        set(value) = prefs.edit().putString("last_crash_log", value).commit()
 
     companion object {
         val MAIN_FILTERS = setOf("all", "planned", "in_progress", "done")

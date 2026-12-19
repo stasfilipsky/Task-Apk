@@ -139,10 +139,12 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        ReminderManager.reconcileAll(appCtx, _tasks.value)
-        if (storage.apiUrl.isNotBlank() && storage.token.isNotBlank()) {
-            sync()
-        }
+        try {
+            ReminderManager.reconcileAll(appCtx, _tasks.value)
+            if (storage.apiUrl.isNotBlank() && storage.token.isNotBlank()) {
+                sync()
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun s(): KaizenStrings = KaizenStrings(_lang.value)
@@ -279,7 +281,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
                     val dataObj = res.optJSONObject("data")
                     val arr = dataObj?.optJSONArray("tasks") ?: res.optJSONArray("tasks")
                     if (arr != null && storage.isQueueEmpty()) {
-                        val loaded = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
+                        val loaded = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(TaskItem::fromJson) }.distinctBy { it.id }
                         commitLocal(applySavedOrder(loaded))
                     }
                     _isOffline.value = false

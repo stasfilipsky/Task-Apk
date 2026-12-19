@@ -110,11 +110,30 @@ internal fun ProgressStatsScreen(
     val todayCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.due == today }
     val highCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.priority == "Високий" }
 
-    val animSweep by animateFloatAsState(
-        targetValue = (totalPct / 100f) * 360f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
-        label = "stats_sweep"
-    )
+    val statsEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+    val animProgress = remember { Animatable(0f) }
+    LaunchedEffect(totalPct) {
+        animProgress.snapTo(0f)
+        animProgress.animateTo(
+            targetValue = (totalPct / 100f).coerceIn(0f, 1f),
+            animationSpec = tween(durationMillis = 780, delayMillis = 80, easing = statsEase)
+        )
+    }
+    val animSweep = animProgress.value * 360f
+    val animDisplayPct = (animProgress.value * 100f).roundToInt().coerceIn(0, 100)
+
+    val card1Alpha = remember { Animatable(0f) }
+    val card2Alpha = remember { Animatable(0f) }
+    val card3Alpha = remember { Animatable(0f) }
+    val card4Alpha = remember { Animatable(0f) }
+    val barsProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { delay(40); card1Alpha.animateTo(1f, tween(380, easing = statsEase)) }
+        launch { delay(110); card2Alpha.animateTo(1f, tween(380, easing = statsEase)) }
+        launch { delay(180); card3Alpha.animateTo(1f, tween(380, easing = statsEase)) }
+        launch { delay(250); card4Alpha.animateTo(1f, tween(380, easing = statsEase)) }
+        launch { delay(200); barsProgress.animateTo(1f, tween(700, easing = statsEase)) }
+    }
 
     Column(
         Modifier
@@ -149,6 +168,10 @@ internal fun ProgressStatsScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = card1Alpha.value
+                            translationY = (1f - card1Alpha.value) * 28f
+                        }
                         .clip(RoundedCornerShape(22.dp))
                         .background(pal.card)
                         .border(1.dp, pal.border, RoundedCornerShape(22.dp))
@@ -173,7 +196,7 @@ internal fun ProgressStatsScreen(
                                 style = Stroke(width = 18f, cap = StrokeCap.Round)
                             )
                         }
-                        Text("$totalPct%", color = pal.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("$animDisplayPct%", color = pal.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(s.totalProgress, color = pal.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
@@ -185,7 +208,13 @@ internal fun ProgressStatsScreen(
 
             // Focus KPI row
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.graphicsLayer {
+                        alpha = card2Alpha.value
+                        translationY = (1f - card2Alpha.value) * 28f
+                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(s.statsFocus.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(
@@ -216,6 +245,10 @@ internal fun ProgressStatsScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = card3Alpha.value
+                            translationY = (1f - card3Alpha.value) * 28f
+                        }
                         .clip(RoundedCornerShape(20.dp))
                         .background(pal.card)
                         .border(1.dp, pal.border, RoundedCornerShape(20.dp))
@@ -229,6 +262,27 @@ internal fun ProgressStatsScreen(
                         Triple(s.fDone, doneTasks, pal.emerald),
                         Triple(s.fArchive, archiveCount, Color(0xFF64748B))
                     )
+                    val totalAll = rows.sumOf { it.second }.coerceAtLeast(1)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(CircleShape)
+                            .background(pal.border.copy(alpha = 0.5f))
+                    ) {
+                        rows.forEach { (_, cnt, col) ->
+                            if (cnt > 0) {
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .weight((cnt.toFloat() / totalAll) * barsProgress.value.coerceAtLeast(0.001f))
+                                        .background(col)
+                                )
+                            }
+                        }
+                        val rem = (1f - barsProgress.value).coerceAtLeast(0f)
+                        if (rem > 0.001f) Spacer(Modifier.weight(rem))
+                    }
                     rows.chunked(2).forEach { pair ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             pair.forEach { (lbl, cnt, col) ->
@@ -259,6 +313,10 @@ internal fun ProgressStatsScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = card4Alpha.value
+                            translationY = (1f - card4Alpha.value) * 28f
+                        }
                         .clip(RoundedCornerShape(20.dp))
                         .background(pal.card)
                         .border(1.dp, pal.border, RoundedCornerShape(20.dp))
@@ -285,7 +343,7 @@ internal fun ProgressStatsScreen(
                             ) {
                                 Box(
                                     Modifier
-                                        .fillMaxWidth((gPct / 100f).coerceIn(0f, 1f))
+                                        .fillMaxWidth(((gPct / 100f) * barsProgress.value).coerceIn(0f, 1f))
                                         .fillMaxHeight()
                                         .clip(CircleShape)
                                         .background(pal.heroBrush)
