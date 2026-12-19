@@ -1091,13 +1091,4 @@ internal fun TaskDetailScreen(
     }
 }
 
-private data class ConfettiParticle(
-    val xFrac: Float,
-    val yFrac: Float,
-    val vx: Float,
-    val vy: Float,
-    val size: Float,
-    val color: Color,
-    val rotSpeed: Float
-)
 

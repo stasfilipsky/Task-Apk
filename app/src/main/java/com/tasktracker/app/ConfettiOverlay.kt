@@ -87,6 +87,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
+private data class ConfettiParticle(
+    val xFrac: Float,
+    val yFrac: Float,
+    val vx: Float,
+    val vy: Float,
+    val size: Float,
+    val color: Color,
+    val rotSpeed: Float
+)
+
 @Composable
 internal fun ConfettiOverlay(seed: Long) {
     val colors = remember {
