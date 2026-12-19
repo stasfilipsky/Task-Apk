@@ -283,15 +283,15 @@ internal fun ProgressStatsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        last7Days.forEach { (lbl, val) ->
-                            val frac = ((val.toFloat() / maxDayVal) * barsProgress.value).coerceIn(0f, 1f)
+                        last7Days.forEach { (lbl, dayCount) ->
+                            val frac = ((dayCount.toFloat() / maxDayVal) * barsProgress.value).coerceIn(0f, 1f)
                             Column(
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 verticalArrangement = Arrangement.Bottom,
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (val > 0) {
-                                    Text("$val", color = pal.indigoLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                if (dayCount > 0) {
+                                    Text("$dayCount", color = pal.indigoLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 Box(
@@ -299,7 +299,7 @@ internal fun ProgressStatsScreen(
                                         .fillMaxWidth(0.72f)
                                         .height((4.dp + 38.dp * frac))
                                         .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                        .background(if (val > 0) pal.indigoLight else pal.border.copy(alpha = 0.45f))
+                                        .background(if (dayCount > 0) pal.indigoLight else pal.border.copy(alpha = 0.45f))
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(lbl, color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
