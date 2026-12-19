@@ -616,21 +616,68 @@ private fun MainTasksScreen(
     val expandedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
     val scope = rememberCoroutineScope()
 
-    // Native long-press drag-and-drop state
+    // Native long-press drag-and-drop state (live derivedStateOf + active-page-scoped group bounds)
     var draggedTask by remember { mutableStateOf<TaskItem?>(null) }
     var dragPosInRoot by remember { mutableStateOf(Offset.Zero) }
     val statusDropBounds = remember { mutableStateMapOf<String, Rect>() }
     val groupDropBounds = remember { mutableStateMapOf<String, Rect>() }
-    val hoveredStatus = remember(draggedTask, dragPosInRoot) {
-        if (draggedTask == null) null
-        else statusDropBounds.entries.firstOrNull { it.value.inflate(18f).contains(dragPosInRoot) }?.key
+    val rejectShake = remember { Animatable(0f) }
+    val isArchiveNow = filter == "archive"
+    val activeFilterKey by rememberUpdatedState(if (isArchiveNow) "archive" else filter)
+    val isDoneBlocked by remember {
+        derivedStateOf {
+            val dt = draggedTask
+            dt != null && dt.hasIncompleteSubtasks() && dt.status != "Готово"
+        }
     }
-    val hoveredGroup = remember(draggedTask, dragPosInRoot, hoveredStatus) {
-        if (draggedTask == null || hoveredStatus != null) null
-        else groupDropBounds.entries.firstOrNull { it.value.contains(dragPosInRoot) }?.key
+    val hoveredStatus by remember {
+        derivedStateOf {
+            if (draggedTask == null) null
+            else statusDropBounds.entries.firstOrNull { it.value.inflate(26f).contains(dragPosInRoot) }?.key
+        }
+    }
+    val hoveredGroup by remember {
+        derivedStateOf {
+            if (draggedTask == null || hoveredStatus != null) null
+            else {
+                val prefix = "$activeFilterKey|"
+                groupDropBounds.entries.firstOrNull { (k, rect) ->
+                    k.startsWith(prefix) && rect.inflate(10f).contains(dragPosInRoot)
+                }?.key?.removePrefix(prefix)
+            }
+        }
     }
     val statusIdToLabel = remember {
         mapOf("planned" to "В планах", "in_progress" to "В роботі", "done" to "Готово", "archive" to "Архів")
+    }
+    val hapticMain = LocalHapticFeedback.current
+    fun finishDrag() {
+        val dt = draggedTask
+        val hs = hoveredStatus
+        val hg = hoveredGroup
+        draggedTask = null
+        if (dt != null) {
+            when {
+                hs != null -> {
+                    val target = statusIdToLabel[hs]
+                    if (target == "Готово" && dt.hasIncompleteSubtasks() && dt.status != "Готово") {
+                        hapticMain.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scope.launch {
+                            rejectShake.snapTo(0f)
+                            for (offset in listOf(-14f, 14f, -10f, 10f, -6f, 6f, 0f)) {
+                                rejectShake.animateTo(offset, tween(45, easing = LinearEasing))
+                            }
+                        }
+                        onDropToStatus(dt.id, target)
+                    } else if (target != null && target != dt.status) {
+                        onDropToStatus(dt.id, target)
+                    }
+                }
+                hg != null && hg != dt.displayGroup(s.noGroup) -> {
+                    onDropToGroup(dt.id, hg)
+                }
+            }
+        }
     }
 
     val isArchive = filter == "archive"
@@ -924,16 +971,21 @@ private fun MainTasksScreen(
                         tabOrder.forEachIndexed { idx, fid ->
                             val selected = !isArchive && pagerState.currentPage == idx
                             val isDropHover = hoveredStatus == fid && fid != "all"
+                            val isBlockedHover = isDropHover && fid == "done" && isDoneBlocked
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(34.dp)
+                                    .graphicsLayer {
+                                        if (fid == "done") translationX = rejectShake.value
+                                    }
                                     .onGloballyPositioned { coords ->
                                         if (fid != "all") statusDropBounds[fid] = coords.boundsInRoot()
                                     }
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(
                                         when {
+                                            isBlockedHover -> pal.rose.copy(alpha = 0.34f)
                                             isDropHover && fid == "done" -> pal.emerald.copy(alpha = 0.35f)
                                             isDropHover -> pal.indigoLight.copy(alpha = 0.32f)
                                             else -> Color.Transparent
@@ -941,7 +993,12 @@ private fun MainTasksScreen(
                                     )
                                     .border(
                                         width = if (isDropHover) 1.5.dp else 0.dp,
-                                        color = if (isDropHover && fid == "done") pal.emerald else if (isDropHover) pal.indigoLight else Color.Transparent,
+                                        color = when {
+                                            isBlockedHover -> pal.rose
+                                            isDropHover && fid == "done" -> pal.emerald
+                                            isDropHover -> pal.indigoLight
+                                            else -> Color.Transparent
+                                        },
                                         shape = RoundedCornerShape(11.dp)
                                     )
                                     .clickable {
@@ -1014,7 +1071,7 @@ private fun MainTasksScreen(
                     onQuickToggleDone = onQuickToggleDone,
                     draggingTaskId = draggedTask?.id,
                     hoveredGroup = hoveredGroup,
-                    onGroupBounds = { g, rect -> groupDropBounds[g] = rect },
+                    onGroupBounds = { g, rect -> groupDropBounds["archive|$g"] = rect },
                     onDragStart = { task, rootPos ->
                         draggedTask = task
                         dragPosInRoot = rootPos
@@ -1022,18 +1079,7 @@ private fun MainTasksScreen(
                     onDragMove = { delta ->
                         dragPosInRoot += delta
                     },
-                    onDragEnd = {
-                        val dt = draggedTask
-                        val hs = hoveredStatus
-                        val hg = hoveredGroup
-                        draggedTask = null
-                        if (dt != null) {
-                            when {
-                                hs != null -> statusIdToLabel[hs]?.let { onDropToStatus(dt.id, it) }
-                                hg != null && hg != dt.displayGroup(s.noGroup) -> onDropToGroup(dt.id, hg)
-                            }
-                        }
-                    },
+                    onDragEnd = { finishDrag() },
                     onDragCancel = { draggedTask = null }
                 )
             } else {
@@ -1060,7 +1106,7 @@ private fun MainTasksScreen(
                         onQuickToggleDone = onQuickToggleDone,
                         draggingTaskId = draggedTask?.id,
                         hoveredGroup = hoveredGroup,
-                        onGroupBounds = { g, rect -> groupDropBounds[g] = rect },
+                        onGroupBounds = { g, rect -> groupDropBounds["${tabOrder[pageIdx]}|$g"] = rect },
                         onDragStart = { task, rootPos ->
                             draggedTask = task
                             dragPosInRoot = rootPos
@@ -1068,18 +1114,7 @@ private fun MainTasksScreen(
                         onDragMove = { delta ->
                             dragPosInRoot += delta
                         },
-                        onDragEnd = {
-                            val dt = draggedTask
-                            val hs = hoveredStatus
-                            val hg = hoveredGroup
-                            draggedTask = null
-                            if (dt != null) {
-                                when {
-                                    hs != null -> statusIdToLabel[hs]?.let { onDropToStatus(dt.id, it) }
-                                    hg != null && hg != dt.displayGroup(s.noGroup) -> onDropToGroup(dt.id, hg)
-                                }
-                            }
-                        },
+                        onDragEnd = { finishDrag() },
                         onDragCancel = { draggedTask = null }
                     )
                 }
@@ -1114,14 +1149,26 @@ private fun MainTasksScreen(
                     .background(pal.card)
                     .border(
                         2.dp,
-                        if (hoveredStatus == "done") pal.emerald else pal.indigoLight,
+                        when {
+                            hoveredStatus == "done" && isDoneBlocked -> pal.rose
+                            hoveredStatus == "done" -> pal.emerald
+                            else -> pal.indigoLight
+                        },
                         RoundedCornerShape(18.dp)
                     )
                     .padding(14.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(dt.project, color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(dt.project, color = if (hoveredStatus == "done" && isDoneBlocked) pal.rose else pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Text(dt.title, color = pal.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (hoveredStatus == "done" && isDoneBlocked) {
+                        Text(
+                            if (s.isEn) "Finish subtasks first!" else "Спочатку заверши підзадачі!",
+                            color = pal.rose,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1407,6 +1454,10 @@ private fun TaskCardItem(
 
     val hapticCard = LocalHapticFeedback.current
     var cardTopLeft by remember { mutableStateOf(Offset.Zero) }
+    val curOnDragStart by rememberUpdatedState(onDragStart)
+    val curOnDragMove by rememberUpdatedState(onDragMove)
+    val curOnDragEnd by rememberUpdatedState(onDragEnd)
+    val curOnDragCancel by rememberUpdatedState(onDragCancel)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1418,14 +1469,14 @@ private fun TaskCardItem(
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localOffset ->
                         hapticCard.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDragStart(cardTopLeft + localOffset)
+                        curOnDragStart(cardTopLeft + localOffset)
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        onDragMove(dragAmount)
+                        curOnDragMove(dragAmount)
                     },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragCancel() }
+                    onDragEnd = { curOnDragEnd() },
+                    onDragCancel = { curOnDragCancel() }
                 )
             }
             .clip(RoundedCornerShape(18.dp))
