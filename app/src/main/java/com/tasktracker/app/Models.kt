@@ -3,16 +3,27 @@ package com.tasktracker.app
 import org.json.JSONArray
 import org.json.JSONObject
 
-fun normalizeKaizenStatus(raw: String?): String {
-    val clean = raw?.trim().orEmpty()
-    return when (clean) {
-        "В роботі" -> "В роботі"
-        "Готово" -> "Готово"
-        "Архів" -> "Архів"
-        "В планах", "До виконання", "На паузі", "" -> "В планах"
-        else -> "В планах"
+const val DEFAULT_PROJECT_NAME = "Робота"
+const val DEFAULT_NO_GROUP = "Без групи"
+
+enum class TaskStatus(val serverValue: String) {
+    PLANNED("В планах"),
+    IN_PROGRESS("В роботі"),
+    DONE("Готово"),
+    ARCHIVE("Архів");
+
+    companion object {
+        fun fromServer(raw: String?): TaskStatus = when (raw?.trim().orEmpty()) {
+            IN_PROGRESS.serverValue -> IN_PROGRESS
+            DONE.serverValue -> DONE
+            ARCHIVE.serverValue -> ARCHIVE
+            PLANNED.serverValue, "До виконання", "На паузі", "" -> PLANNED
+            else -> PLANNED
+        }
     }
 }
+
+fun normalizeKaizenStatus(raw: String?): String = TaskStatus.fromServer(raw).serverValue
 
 data class SubtaskItem(
     val id: String,
@@ -113,14 +124,14 @@ data class TaskItem(
     val logs: List<LogItem> = emptyList()
 ) {
     fun progressPercent(): Int {
-        if (subtasks.isEmpty()) return if (status == "Готово") 100 else 0
+        if (subtasks.isEmpty()) return if (status == TaskStatus.DONE.serverValue) 100 else 0
         val done = subtasks.count { it.done }
         return ((done.toFloat() / subtasks.size) * 100).toInt()
     }
 
     fun hasIncompleteSubtasks(): Boolean = subtasks.isNotEmpty() && subtasks.any { !it.done }
 
-    fun displayGroup(noGroupLabel: String = "Без групи"): String =
+    fun displayGroup(noGroupLabel: String = DEFAULT_NO_GROUP): String =
         group.trim().ifEmpty { noGroupLabel }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -150,9 +161,9 @@ data class TaskItem(
             return TaskItem(
                 id = obj.optString("id"),
                 title = obj.optString("title"),
-                project = obj.optString("project", "Робота"),
+                project = obj.optString("project", DEFAULT_PROJECT_NAME),
                 group = obj.optString("group", ""),
-                status = normalizeKaizenStatus(obj.optString("status", "В планах")),
+                status = normalizeKaizenStatus(obj.optString("status", TaskStatus.PLANNED.serverValue)),
                 priority = obj.optString("priority", "Середній"),
                 due = obj.optString("due"),
                 remindAt = rem,

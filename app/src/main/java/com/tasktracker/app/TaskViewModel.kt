@@ -14,7 +14,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,7 +34,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     val storage = StorageManager(application)
     private val appCtx: Context = application.applicationContext
 
-    private val _tasks = MutableStateFlow(storage.loadTasks())
+    private val _tasks = MutableStateFlow(applySavedOrder(storage.loadTasks()))
     val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
 
     private val _knownGroups = MutableStateFlow(
@@ -116,6 +119,15 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         if (moved.group != oldGroup) {
             pushOrQueue("saveTask", JSONObject().apply { put("task", moved.toJson()) })
         }
+    }
+
+    fun updateDescription(taskId: String, newDescription: String) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        if (current.description == newDescription) return
+        val updated = current.copy(description = newDescription)
+        val next = _tasks.value.map { if (it.id == taskId) updated else it }
+        commitLocal(next)
+        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
     }
 
     fun deleteImage(taskId: String, index: Int) {
@@ -205,6 +217,22 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         sync()
     }
 
+    private fun applySavedOrder(list: List<TaskItem>): List<TaskItem> {
+        val order = storage.loadTaskOrder()
+        if (order.isEmpty()) return list
+        val byId = list.associateBy { it.id }
+        val ordered = mutableListOf<TaskItem>()
+        val used = mutableSetOf<String>()
+        for (id in order) {
+            val item = byId[id]
+            if (item != null && used.add(id)) ordered.add(item)
+        }
+        for (item in list) {
+            if (used.add(item.id)) ordered.add(item)
+        }
+        return ordered
+    }
+
     private fun commitLocal(list: List<TaskItem>) {
         _tasks.value = list
         storage.saveTasks(list)
@@ -217,6 +245,20 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         WidgetUpdater.refreshAll(appCtx)
     }
 
+    private val syncMutex = Mutex()
+
+    private suspend fun drainQueue(url: String, token: String) {
+        while (true) {
+            val next = storage.peekQueue() ?: break
+            val act = next.optString("action")
+            val pl = next.optJSONObject("payload") ?: JSONObject()
+            if (act.isNotBlank()) {
+                ApiClient.post(url, token, act, pl)
+            }
+            storage.removeFirstFromQueue()
+        }
+    }
+
     fun sync() {
         val url = storage.apiUrl
         val token = storage.token
@@ -225,32 +267,30 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            _isSyncing.value = true
-            try {
-                val queue = storage.loadQueue()
-                for (q in queue) {
-                    val act = q.optString("action")
-                    val pl = q.optJSONObject("payload") ?: JSONObject()
-                    if (act.isNotBlank()) {
-                        ApiClient.post(url, token, act, pl)
+            syncMutex.withLock {
+                _isSyncing.value = true
+                try {
+                    drainQueue(url, token)
+                    if (!storage.isQueueEmpty()) {
+                        return@withLock
                     }
-                }
-                if (queue.isNotEmpty()) storage.clearQueue()
 
-                val res = ApiClient.post(url, token, "getAll")
-                val dataObj = res.optJSONObject("data")
-                val arr = dataObj?.optJSONArray("tasks") ?: res.optJSONArray("tasks")
-                if (arr != null) {
-                    val loaded = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
-                    commitLocal(loaded)
+                    val res = ApiClient.post(url, token, "getAll")
+                    val dataObj = res.optJSONObject("data")
+                    val arr = dataObj?.optJSONArray("tasks") ?: res.optJSONArray("tasks")
+                    if (arr != null && storage.isQueueEmpty()) {
+                        val loaded = (0 until arr.length()).map { TaskItem.fromJson(arr.getJSONObject(it)) }
+                        commitLocal(applySavedOrder(loaded))
+                    }
+                    _isOffline.value = false
+                    showToast(s().syncDone)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    _isOffline.value = true
+                    showToast(e.message?.take(60)?.ifBlank { s().offline } ?: s().offline)
+                } finally {
+                    _isSyncing.value = false
                 }
-                _isOffline.value = false
-                showToast(s().syncDone)
-            } catch (e: Exception) {
-                _isOffline.value = true
-                showToast(e.message?.take(60)?.ifBlank { s().offline } ?: s().offline)
-            } finally {
-                _isSyncing.value = false
             }
         }
     }
@@ -263,12 +303,26 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            try {
-                ApiClient.post(url, token, action, payload)
-                _isOffline.value = false
-            } catch (_: Exception) {
-                storage.enqueueMutation(action, payload)
-                _isOffline.value = true
+            syncMutex.withLock {
+                if (!storage.isQueueEmpty()) {
+                    storage.enqueueMutation(action, payload)
+                    try {
+                        drainQueue(url, token)
+                        _isOffline.value = false
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        _isOffline.value = true
+                    }
+                    return@withLock
+                }
+                try {
+                    ApiClient.post(url, token, action, payload)
+                    _isOffline.value = false
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    storage.enqueueMutation(action, payload)
+                    _isOffline.value = true
+                }
             }
         }
     }
@@ -280,9 +334,9 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val item = TaskItem(
             id = id,
             title = title.trim(),
-            project = project.trim().ifEmpty { "Робота" },
+            project = project.trim().ifEmpty { s().defaultProject },
             group = cleanGroup,
-            status = "В планах",
+            status = TaskStatus.PLANNED.serverValue,
             priority = priority,
             due = due.trim(),
             remindAt = "",
@@ -296,11 +350,11 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTask(updated: TaskItem, closeAfter: Boolean = false): Boolean {
         val prevStatus = _tasks.value.find { it.id == updated.id }?.status
         val norm = updated.copy(status = normalizeKaizenStatus(updated.status))
-        if (norm.status == "Готово" && norm.hasIncompleteSubtasks()) {
+        if (norm.status == TaskStatus.DONE.serverValue && norm.hasIncompleteSubtasks()) {
             showToast(s().doneGuardMsg)
             return false
         }
-        if (norm.status == "Готово" && prevStatus != "Готово") {
+        if (norm.status == TaskStatus.DONE.serverValue && prevStatus != TaskStatus.DONE.serverValue) {
             triggerCelebrate()
         }
         val next = _tasks.value.map { if (it.id == norm.id) norm else it }
@@ -317,7 +371,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val current = _tasks.value.find { it.id == taskId } ?: return false
         val norm = normalizeKaizenStatus(newStatus)
         if (current.status == norm) return true
-        if (norm == "Готово" && current.hasIncompleteSubtasks()) {
+        if (norm == TaskStatus.DONE.serverValue && current.hasIncompleteSubtasks()) {
             showToast(s().doneGuardMsg)
             return false
         }
@@ -325,14 +379,14 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val updated = current.copy(status = norm)
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
-        if (norm == "Готово") {
+        if (norm == TaskStatus.DONE.serverValue) {
             triggerCelebrate()
         }
         if (showUndo) {
             val msg = when (norm) {
-                "Готово" -> s().movedToDone
-                "В роботі" -> if (prev == "Готово") s().movedBack else "→ В роботі"
-                else -> "→ $norm"
+                TaskStatus.DONE.serverValue -> s().movedToDone
+                TaskStatus.IN_PROGRESS.serverValue -> if (prev == TaskStatus.DONE.serverValue) s().movedBack else s().movedToStatus(TaskStatus.IN_PROGRESS.serverValue)
+                else -> s().movedToStatus(norm)
             }
             _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prev, msg)
         }
@@ -376,18 +430,18 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         }
         val allDone = newSubs.isNotEmpty() && newSubs.all { it.done }
         val newStatus = when {
-            allDone && storage.autoComplete && current.status != "Архів" -> "Готово"
-            !allDone && current.status == "Готово" -> "В роботі"
+            allDone && storage.autoComplete && current.status != TaskStatus.ARCHIVE.serverValue -> TaskStatus.DONE.serverValue
+            !allDone && current.status == TaskStatus.DONE.serverValue -> TaskStatus.IN_PROGRESS.serverValue
             else -> current.status
         }
         val updated = current.copy(subtasks = newSubs, status = newStatus)
         val toggledSub = newSubs.find { it.id == subId }
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         if (newStatus != prevStatus) {
-            if (newStatus == "Готово") {
+            if (newStatus == TaskStatus.DONE.serverValue) {
                 triggerCelebrate()
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedToDone)
-            } else if (prevStatus == "Готово" && newStatus == "В роботі") {
+            } else if (prevStatus == TaskStatus.DONE.serverValue && newStatus == TaskStatus.IN_PROGRESS.serverValue) {
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedBack)
             }
         }
@@ -405,7 +459,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) return
         val current = _tasks.value.find { it.id == taskId } ?: return
         val newSub = SubtaskItem("s_${System.currentTimeMillis()}", taskId, clean, false)
-        val newStatus = if (current.status == "Готово") "В роботі" else current.status
+        val newStatus = if (current.status == TaskStatus.DONE.serverValue) TaskStatus.IN_PROGRESS.serverValue else current.status
         val updated = current.copy(subtasks = current.subtasks + newSub, status = newStatus)
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         pushOrQueue("saveSubtask", JSONObject().apply { put("subtask", newSub.toJson()) })
@@ -512,7 +566,8 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     showToast(s().offline)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 showToast(s().offline)
             } finally {
                 _isUploadingImage.value = false

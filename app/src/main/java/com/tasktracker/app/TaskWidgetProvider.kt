@@ -47,7 +47,7 @@ class TaskWidgetProvider : AppWidgetProvider() {
             val storage = StorageManager(context)
             val s = KaizenStrings(storage.lang)
             val tasks = storage.loadTasks()
-            val active = tasks.filter { it.status != "Готово" && it.status != "Архів" }
+            val active = tasks.filter { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue }
             val allSubs = tasks.flatMap { it.subtasks }
             val totalPct = if (allSubs.isEmpty()) 0 else ((allSubs.count { it.done }.toFloat() / allSubs.size) * 100).toInt()
             val rowIds = listOf(R.id.widget_task_1, R.id.widget_task_2, R.id.widget_task_3)
@@ -107,7 +107,7 @@ class ChecklistWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val storage = StorageManager(context)
-        val active = storage.loadTasks().filter { it.status != "Готово" && it.status != "Архів" }
+        val active = storage.loadTasks().filter { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue }
         if (active.isEmpty()) return
         when (intent.action) {
             "com.tasktracker.app.WIDGET_NEXT_TASK" -> {
@@ -131,7 +131,7 @@ class ChecklistWidgetProvider : AppWidgetProvider() {
         fun updateWidgets(context: Context, mgr: AppWidgetManager, ids: IntArray) {
             val storage = StorageManager(context)
             val s = KaizenStrings(storage.lang)
-            val active = storage.loadTasks().filter { it.status != "Готово" && it.status != "Архів" }
+            val active = storage.loadTasks().filter { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue }
             val subIds = listOf(R.id.wc_sub_1, R.id.wc_sub_2, R.id.wc_sub_3)
 
             for (id in ids) {

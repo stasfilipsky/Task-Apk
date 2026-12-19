@@ -539,7 +539,7 @@ fun KaizenNewTaskDialog(
     onCreate: (title: String, project: String, group: String, priority: String, due: String) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
-    var project by remember { mutableStateOf("Робота") }
+    var project by remember { mutableStateOf(s.defaultProject) }
     var group by remember { mutableStateOf("") }
     var priority by remember { mutableStateOf("Середній") }
     var due by remember { mutableStateOf("") }

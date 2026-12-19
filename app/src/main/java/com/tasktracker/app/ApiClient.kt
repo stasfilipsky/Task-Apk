@@ -23,13 +23,26 @@ object ApiClient {
                 readTimeout = 20000
                 setRequestProperty("Content-Type", "text/plain;charset=utf-8")
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
-            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(text)
-            if (!json.optBoolean("ok", false)) {
-                throw Exception(json.optString("error", "API error"))
+            try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val errText = try {
+                        conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.take(160).orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    throw Exception(if (errText.isNotBlank()) "HTTP $code: $errText" else "HTTP $code")
+                }
+                val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(text)
+                if (!json.optBoolean("ok", false)) {
+                    throw Exception(json.optString("error", "API error"))
+                }
+                json
+            } finally {
+                conn.disconnect()
             }
-            json
         }
     }
 }

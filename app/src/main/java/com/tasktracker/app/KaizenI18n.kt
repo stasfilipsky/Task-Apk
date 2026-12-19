@@ -42,7 +42,17 @@ class KaizenStrings(val lang: String) {
         "$done/$total ${ukPlural(total, "підзадача", "підзадачі", "підзадач")}"
     val noSubtasks get() = if (isEn) "No subtasks yet" else "Підзадач ще немає"
     val noDue get() = if (isEn) "No date" else "Без дати"
-    val noGroup get() = if (isEn) "No group" else "Без групи"
+    val noGroup get() = if (isEn) "No group" else DEFAULT_NO_GROUP
+    val defaultProject get() = if (isEn) "Work" else DEFAULT_PROJECT_NAME
+    val reminderChannelName get() = if (isEn) "KaizenDO Reminders" else "Нагадування KaizenDO"
+    val reminderChannelDesc get() = if (isEn) "Scheduled task reminders" else "Заплановані нагадування про задачі"
+    fun statusLabel(serverValue: String): String = when (TaskStatus.fromServer(serverValue)) {
+        TaskStatus.PLANNED -> fPlanned
+        TaskStatus.IN_PROGRESS -> fInProgress
+        TaskStatus.DONE -> fDone
+        TaskStatus.ARCHIVE -> fArchive
+    }
+    fun movedToStatus(status: String): String = "→ ${statusLabel(status)}"
     val back get() = if (isEn) "Back" else "Назад"
     val saveChanges get() = if (isEn) "Save changes" else "Зберегти зміни"
     val cancel get() = if (isEn) "Cancel" else "Скасувати"

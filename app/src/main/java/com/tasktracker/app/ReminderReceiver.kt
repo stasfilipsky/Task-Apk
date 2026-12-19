@@ -12,19 +12,21 @@ class ReminderReceiver : BroadcastReceiver() {
         val taskId = intent.getStringExtra(ReminderManager.EXTRA_TASK_ID) ?: return
         val title = intent.getStringExtra(ReminderManager.EXTRA_TASK_TITLE) ?: "KaizenDO"
         val group = intent.getStringExtra(ReminderManager.EXTRA_TASK_GROUP) ?: ""
+        val remindAt = intent.getStringExtra(ReminderManager.EXTRA_REMIND_AT) ?: ""
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val storage = StorageManager(context)
+        val nId = ReminderManager.notifId(taskId)
 
         if (intent.action == ReminderManager.ACTION_SNOOZE) {
-            nm.cancel(taskId.hashCode())
-            ReminderManager.scheduleAt(
-                context,
-                taskId,
-                title,
-                group,
-                System.currentTimeMillis() + 3_600_000L
-            )
+            nm.cancel(nId)
+            val snoozeAt = System.currentTimeMillis() + 3_600_000L
+            storage.setSnoozeUntil(taskId, snoozeAt)
+            ReminderManager.scheduleAt(context, taskId, title, group, snoozeAt, remindAt)
             return
         }
+
+        storage.clearSnooze(taskId)
+        if (remindAt.isNotBlank()) storage.markReminderShown(taskId, remindAt)
 
         ReminderManager.ensureChannel(context)
 
@@ -34,7 +36,7 @@ class ReminderReceiver : BroadcastReceiver() {
         }
         val openPi = PendingIntent.getActivity(
             context,
-            taskId.hashCode(),
+            ReminderManager.showRequestCode(taskId),
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -44,10 +46,11 @@ class ReminderReceiver : BroadcastReceiver() {
             putExtra(ReminderManager.EXTRA_TASK_ID, taskId)
             putExtra(ReminderManager.EXTRA_TASK_TITLE, title)
             putExtra(ReminderManager.EXTRA_TASK_GROUP, group)
+            if (remindAt.isNotBlank()) putExtra(ReminderManager.EXTRA_REMIND_AT, remindAt)
         }
         val snoozePi = PendingIntent.getBroadcast(
             context,
-            taskId.hashCode() + 99,
+            ReminderManager.snoozeRequestCode(taskId),
             snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -61,9 +64,9 @@ class ReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(openPi)
-            .addAction(0, "+1 год", snoozePi)
+            .addAction(0, KaizenStrings(storage.lang).quick1h, snoozePi)
             .build()
 
-        nm.notify(taskId.hashCode(), notif)
+        nm.notify(nId, notif)
     }
 }

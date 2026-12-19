@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "TaskTracker"
+rootProject.name = "KaizenDO"
 include(":app")

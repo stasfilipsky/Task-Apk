@@ -1,6 +1,14 @@
 package com.tasktracker.app
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -11,9 +19,76 @@ class StorageManager(context: Context) {
         get() = prefs.getString("api_url", "") ?: ""
         set(value) = prefs.edit().putString("api_url", value.trim()).apply()
 
+    private fun getOrCreateTokenKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "kaizendo_token_key"
+        val existing = ks.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        kg.init(
+            KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return kg.generateKey()
+    }
+
+    private fun encryptToken(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateTokenKey())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        return "$iv:$ct"
+    }
+
+    private fun decryptToken(encoded: String): String {
+        val parts = encoded.split(":", limit = 2)
+        if (parts.size != 2) return ""
+        return try {
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     var token: String
-        get() = prefs.getString("api_token", "") ?: ""
-        set(value) = prefs.edit().putString("api_token", value.trim()).apply()
+        get() {
+            val enc = prefs.getString("api_token_enc", null)
+            if (!enc.isNullOrBlank()) {
+                return decryptToken(enc)
+            }
+            // One-time migration from legacy plaintext api_token
+            val legacy = prefs.getString("api_token", "") ?: ""
+            if (legacy.isNotBlank()) {
+                val trimmed = legacy.trim()
+                prefs.edit()
+                    .putString("api_token_enc", encryptToken(trimmed))
+                    .remove("api_token")
+                    .apply()
+                return trimmed
+            }
+            return ""
+        }
+        set(value) {
+            val clean = value.trim()
+            if (clean.isEmpty()) {
+                prefs.edit().remove("api_token_enc").remove("api_token").apply()
+            } else {
+                prefs.edit()
+                    .putString("api_token_enc", encryptToken(clean))
+                    .remove("api_token")
+                    .apply()
+            }
+        }
 
     var autoComplete: Boolean
         get() = prefs.getBoolean("auto_complete", true)
@@ -111,6 +186,7 @@ class StorageManager(context: Context) {
         }
     }
 
+    @Synchronized
     fun enqueueMutation(action: String, payload: JSONObject) {
         val queue = loadQueue().toMutableList()
         val item = JSONObject().apply {
@@ -121,6 +197,7 @@ class StorageManager(context: Context) {
         prefs.edit().putString("pending_queue", JSONArray(queue).toString()).apply()
     }
 
+    @Synchronized
     fun loadQueue(): List<JSONObject> {
         val raw = prefs.getString("pending_queue", null) ?: return emptyList()
         return try {
@@ -131,8 +208,105 @@ class StorageManager(context: Context) {
         }
     }
 
+    @Synchronized
+    fun peekQueue(): JSONObject? = loadQueue().firstOrNull()
+
+    @Synchronized
+    fun removeFirstFromQueue() {
+        val queue = loadQueue().toMutableList()
+        if (queue.isNotEmpty()) {
+            queue.removeAt(0)
+            if (queue.isEmpty()) {
+                prefs.edit().remove("pending_queue").apply()
+            } else {
+                prefs.edit().putString("pending_queue", JSONArray(queue).toString()).apply()
+            }
+        }
+    }
+
+    @Synchronized
+    fun isQueueEmpty(): Boolean = loadQueue().isEmpty()
+
+    @Synchronized
     fun clearQueue() {
         prefs.edit().remove("pending_queue").apply()
+    }
+
+    private fun loadLongMap(key: String): MutableMap<String, Long> {
+        val raw = prefs.getString(key, null) ?: return mutableMapOf()
+        return try {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, Long>()
+            obj.keys().forEach { k -> map[k] = obj.optLong(k, 0L) }
+            map
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    private fun saveLongMap(key: String, map: Map<String, Long>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
+    private fun loadStringMap(key: String): MutableMap<String, String> {
+        val raw = prefs.getString(key, null) ?: return mutableMapOf()
+        return try {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, String>()
+            obj.keys().forEach { k -> map[k] = obj.optString(k, "") }
+            map
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    private fun saveStringMap(key: String, map: Map<String, String>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
+    fun getSnoozeUntil(taskId: String): Long = loadLongMap("kaizendo_snooze_until")[taskId] ?: 0L
+
+    fun setSnoozeUntil(taskId: String, triggerAtMillis: Long) {
+        val map = loadLongMap("kaizendo_snooze_until")
+        map[taskId] = triggerAtMillis
+        saveLongMap("kaizendo_snooze_until", map)
+    }
+
+    fun clearSnooze(taskId: String) {
+        val map = loadLongMap("kaizendo_snooze_until")
+        if (map.remove(taskId) != null) saveLongMap("kaizendo_snooze_until", map)
+    }
+
+    fun getShownReminder(taskId: String): String = loadStringMap("kaizendo_shown_reminders")[taskId] ?: ""
+
+    fun markReminderShown(taskId: String, remindAt: String) {
+        if (remindAt.isBlank()) return
+        val map = loadStringMap("kaizendo_shown_reminders")
+        map[taskId] = remindAt
+        saveStringMap("kaizendo_shown_reminders", map)
+    }
+
+    fun clearShownReminder(taskId: String) {
+        val map = loadStringMap("kaizendo_shown_reminders")
+        if (map.remove(taskId) != null) saveStringMap("kaizendo_shown_reminders", map)
+    }
+
+    fun getLastScheduledRemindAt(taskId: String): String? =
+        loadStringMap("kaizendo_last_remind_at")[taskId]
+
+    fun setLastScheduledRemindAt(taskId: String, remindAt: String) {
+        val map = loadStringMap("kaizendo_last_remind_at")
+        map[taskId] = remindAt
+        saveStringMap("kaizendo_last_remind_at", map)
+    }
+
+    fun clearLastScheduledRemindAt(taskId: String) {
+        val map = loadStringMap("kaizendo_last_remind_at")
+        if (map.remove(taskId) != null) saveStringMap("kaizendo_last_remind_at", map)
     }
 
     companion object {
