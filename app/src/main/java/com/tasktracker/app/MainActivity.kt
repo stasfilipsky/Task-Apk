@@ -261,7 +261,7 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         (slideOutHorizontally(slideSpec) { -it / 8 } + fadeOut(tween(160)))
                 } else {
                     (slideInHorizontally(slideSpec) { -it / 8 } + fadeIn(tween(200))) togetherWith
-                        (slideOutHorizontally(springSpec) { it / 3 } + fadeOut(tween(180)))
+                        (slideOutHorizontally(slideSpec) { it / 3 } + fadeOut(tween(180)))
                 }
             },
             label = "screen_transition"
