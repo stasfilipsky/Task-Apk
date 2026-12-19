@@ -1041,9 +1041,8 @@ internal fun MainTasksScreen(
 
         // Quick Date Picker Popup (from clicking task date badge)
         quickDateTask?.let { dt ->
-            KaizenDateTimeDialog(
-                title = if (s.isEn) "Change date" else "Змінити дату",
-                initialValue = dt.due,
+            KaizenDateTimePickerDialog(
+                initialIso = dt.due,
                 dateOnly = true,
                 pal = pal,
                 s = s,
