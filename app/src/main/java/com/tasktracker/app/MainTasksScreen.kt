@@ -90,37 +90,60 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
+
+internal data class MainTasksActions(
+    val onToggleGroupCollapsed: (String) -> Unit,
+    val onFilterChange: (String) -> Unit,
+    val onToggleGroupBy: () -> Unit,
+    val onSync: () -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onOpenStats: () -> Unit,
+    val onOpenNew: (String?) -> Unit,
+    val onOpenTask: (String) -> Unit,
+    val onOpenTaskPhoto: (String) -> Unit,
+    val onToggleSub: (String, String, Boolean) -> Unit,
+    val onAddSubtaskInline: (String, String) -> Unit,
+    val onUpdateDue: (String, String) -> Unit,
+    val onFlushDeferredDone: (Collection<String>) -> Unit,
+    val onQuickToggleDone: (TaskItem) -> Unit,
+    val onDropToStatus: (String, String) -> Unit,
+    val onDropToGroup: (String, String) -> Unit,
+    val onReorderTask: (String, String, Boolean) -> Unit,
+    val onReorderGroups: (String, String, Boolean) -> Unit
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MainTasksScreen(
     tasks: List<TaskItem>,
     knownGroups: List<String>,
     collapsedGroups: Set<String>,
-    onToggleGroupCollapsed: (String) -> Unit,
     filter: String,
     isSyncing: Boolean,
     isOffline: Boolean,
     groupBy: Boolean,
     pal: KaizenPalette,
     s: KaizenStrings,
-    onFilterChange: (String) -> Unit,
-    onToggleGroupBy: () -> Unit,
-    onSync: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenStats: () -> Unit,
-    onOpenNew: (String?) -> Unit,
-    onOpenTask: (String) -> Unit,
-    onOpenTaskPhoto: (String) -> Unit = {},
-    onToggleSub: (String, String, Boolean) -> Unit,
-    onAddSubtaskInline: (String, String) -> Unit = { _, _ -> },
-    onUpdateDue: (String, String) -> Unit = { _, _ -> },
-    onFlushDeferredDone: (Collection<String>) -> Unit = {},
-    onQuickToggleDone: (TaskItem) -> Unit,
-    onDropToStatus: (String, String) -> Unit,
-    onDropToGroup: (String, String) -> Unit,
-    onReorderTask: (String, String, Boolean) -> Unit,
-    onReorderGroups: (String, String, Boolean) -> Unit = { _, _, _ -> }
+    actions: MainTasksActions
 ) {
+    val onToggleGroupCollapsed = actions.onToggleGroupCollapsed
+    val onFilterChange = actions.onFilterChange
+    val onToggleGroupBy = actions.onToggleGroupBy
+    val onSync = actions.onSync
+    val onOpenSettings = actions.onOpenSettings
+    val onOpenStats = actions.onOpenStats
+    val onOpenNew = actions.onOpenNew
+    val onOpenTask = actions.onOpenTask
+    val onOpenTaskPhoto = actions.onOpenTaskPhoto
+    val onToggleSub = actions.onToggleSub
+    val onAddSubtaskInline = actions.onAddSubtaskInline
+    val onUpdateDue = actions.onUpdateDue
+    val onFlushDeferredDone = actions.onFlushDeferredDone
+    val onQuickToggleDone = actions.onQuickToggleDone
+    val onDropToStatus = actions.onDropToStatus
+    val onDropToGroup = actions.onDropToGroup
+    val onReorderTask = actions.onReorderTask
+    val onReorderGroups = actions.onReorderGroups
     val tabOrder = remember { listOf("all", "planned", "in_progress", "done") }
     val tabLabels = listOf(s.fAll, s.fPlanned, s.fInProgress, s.fDone)
     var search by remember { mutableStateOf("") }
@@ -435,195 +458,15 @@ internal fun MainTasksScreen(
                 }
 
                 // Tappable Hero Progress Card -> Opens Full Analytics Screen
-                val todayStr = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
-                val overdueCnt = remember(tasks) {
-                    tasks.count { t ->
-                        t.status != TaskStatus.DONE.serverValue && t.status != TaskStatus.ARCHIVE.serverValue &&
-                            t.due.length >= 10 && t.due.take(10) < todayStr
-                    }
-                }
-                val isAllDoneHero = gp.isAllDone
-                val heroInf = rememberInfiniteTransition(label = "hero_fx")
-                val zeroBreatheScale by heroInf.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 1.018f,
-                    animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                    label = "zeroBreathe"
+                KaizenHeroProgressCard(
+                    tasks = tasks,
+                    allSubsSize = allSubs.size,
+                    gp = gp,
+                    isSyncing = isSyncing,
+                    pal = pal,
+                    s = s,
+                    onOpenStats = onOpenStats
                 )
-                val overduePulseAlpha by heroInf.animateFloat(
-                    initialValue = 0.42f,
-                    targetValue = 0.95f,
-                    animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                    label = "overduePulse"
-                )
-                val syncPulseAlpha by heroInf.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 0.14f,
-                    animationSpec = infiniteRepeatable(tween(680, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                    label = "syncPulse"
-                )
-                val doneShimmer by heroInf.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Reverse),
-                    label = "doneShimmer"
-                )
-                // Gleam sweep triggered when a task or subtask is added
-                val gleamProgress = remember { Animatable(-0.5f) }
-                var prevTaskCount by remember { mutableStateOf(tasks.size) }
-                var prevSubCount by remember { mutableStateOf(allSubs.size) }
-                LaunchedEffect(tasks.size, allSubs.size) {
-                    if (tasks.size > prevTaskCount || allSubs.size > prevSubCount) {
-                        gleamProgress.snapTo(-0.5f)
-                        gleamProgress.animateTo(1.5f, tween(780, easing = FastOutSlowInEasing))
-                    }
-                    prevTaskCount = tasks.size
-                    prevSubCount = allSubs.size
-                }
-                val heroBg = if (isAllDoneHero) {
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7), Color(0xFF10B981)),
-                        start = Offset(doneShimmer * 220f, 0f),
-                        end = Offset(600f + doneShimmer * 260f, 240f)
-                    )
-                } else pal.heroBrush
-                val heroBorderColor = when {
-                    isAllDoneHero -> Color(0xFF6EE7B7).copy(alpha = 0.88f)
-                    overdueCnt > 0 -> Color(0xFFFB923C).copy(alpha = overduePulseAlpha)
-                    else -> Color.White.copy(alpha = 0.22f)
-                }
-                val animHeroPct by animateFloatAsState(
-                    targetValue = totalPct.toFloat(),
-                    animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
-                    label = "heroRingPct"
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            if (totalPct == 0 && !isAllDoneHero && overdueCnt == 0) {
-                                scaleX = zeroBreatheScale
-                                scaleY = zeroBreatheScale
-                            }
-                        }
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(heroBg)
-                        .border(if (overdueCnt > 0 && !isAllDoneHero) 1.5.dp else 1.dp, heroBorderColor, RoundedCornerShape(20.dp))
-                        .clickable { onOpenStats() }
-                ) {
-                    if (isSyncing) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .background(Color.White.copy(alpha = syncPulseAlpha))
-                        )
-                    }
-                    if (gleamProgress.value in -0.45f..1.45f) {
-                        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
-                            val gx = size.width * gleamProgress.value
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent),
-                                    start = Offset(gx - 90f, 0f),
-                                    end = Offset(gx + 90f, size.height)
-                                )
-                            )
-                        }
-                    }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                s.totalProgress.uppercase(),
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp
-                            )
-                            Icon(Icons.Rounded.BarChart, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(14.dp))
-                            if (isAllDoneHero) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.22f))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text(if (s.isEn) "All done!" else "Все виконано!", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                }
-                            } else if (overdueCnt > 0) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFFFB7185).copy(alpha = 0.28f))
-                                        .border(1.dp, Color(0xFFFDA4AF).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        (if (s.isEn) "Overdue: " else "Прострочено: ") + overdueCnt,
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            s.ofSubtasks(doneSubs, totalSteps),
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.20f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    if (isAllDoneHero) (if (s.isEn) "All ${gp.totalTasks} tasks done" else "Усі ${gp.totalTasks} задачі готові")
-                                    else (if (s.isEn) "Tasks: ${gp.doneTasks}/${gp.totalTasks} · Left: $activeCount" else "Задач: ${gp.doneTasks}/${gp.totalTasks} · Лишилось: $activeCount"),
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                if (s.isEn) "Stats ›" else "Прогрес ›",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    Box(modifier = Modifier.size(58.dp), contentAlignment = Alignment.Center) {
-                        androidx.compose.foundation.Canvas(modifier = Modifier.size(58.dp)) {
-                            val sw = 5.5.dp.toPx()
-                            drawArc(
-                                color = Color.White.copy(alpha = 0.22f),
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = Stroke(width = sw, cap = StrokeCap.Round)
-                            )
-                            drawArc(
-                                color = Color.White,
-                                startAngle = -90f,
-                                sweepAngle = (animHeroPct / 100f) * 360f,
-                                useCenter = false,
-                                style = Stroke(width = sw, cap = StrokeCap.Round)
-                            )
-                        }
-                        Text("${animHeroPct.roundToInt()}%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-                }
 
                 // Search Bar
                 OutlinedTextField(
@@ -958,86 +801,19 @@ internal fun MainTasksScreen(
             }
         }
 
-        // Portal-Vortex Absorb Animation Overlay (flying card sucks into target status chip)
-        vortexTask?.let { vt ->
-            var vSize by remember { mutableStateOf(IntSize.Zero) }
-            val p = vortexProgress.value
-            val curX = vortexStartPos.x + (vortexTargetCenter.x - vortexStartPos.x) * p
-            val curY = vortexStartPos.y + (vortexTargetCenter.y - vortexStartPos.y) * p
-            val vScale = (0.86f * (1f - p * 0.86f)).coerceAtLeast(0.08f)
-            val vAlpha = (1f - ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            val vRot = p * 22f
-            val accentCol = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
-            Box(
-                modifier = Modifier
-                    .onSizeChanged { vSize = it }
-                    .offset {
-                        IntOffset(
-                            (curX - vSize.width / 2f).roundToInt(),
-                            (curY - vSize.height / 2f).roundToInt()
-                        )
-                    }
-                    .graphicsLayer {
-                        scaleX = vScale
-                        scaleY = vScale
-                        rotationZ = vRot
-                        alpha = vAlpha
-                        shadowElevation = 24f * (1f - p)
-                    }
-                    .width(220.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(pal.card)
-                    .border(2.dp, accentCol, RoundedCornerShape(16.dp))
-                    .padding(12.dp)
-            ) {
-                Text(vt.title, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
-        // Expanding Vortex Ring at Target Status Chip
-        if (showVortexRing) {
-            val rp = vortexRingProgress.value
-            val ringColor = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    color = ringColor.copy(alpha = (1f - rp) * 0.82f),
-                    radius = (14.dp + 38.dp * rp).toPx(),
-                    center = vortexTargetCenter,
-                    style = Stroke(width = (3.5.dp * (1f - rp * 0.65f)).toPx())
-                )
-            }
-        }
-
-        // Floating Group Drag Pill
-        draggedGroupName?.let { dg ->
-            var pillSize by remember { mutableStateOf(IntSize.Zero) }
-            Box(
-                modifier = Modifier
-                    .onSizeChanged { pillSize = it }
-                    .offset {
-                        IntOffset(
-                            (groupDragPosInRoot.x - pillSize.width / 2f).roundToInt(),
-                            (groupDragPosInRoot.y - pillSize.height - with(density) { 26.dp.toPx() }).roundToInt()
-                        )
-                    }
-                    .graphicsLayer {
-                        val gt = (groupDragVelX * 0.22f).coerceIn(-4f, 4f)
-                        rotationZ = gt
-                        scaleX = 1.04f
-                        scaleY = 1.04f
-                        shadowElevation = 24f
-                    }
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(pal.card)
-                    .border(1.5.dp, pal.indigoLight, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.DragIndicator, null, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
-                    Text(dg.uppercase(), color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                }
-            }
-        }
+        VortexAndGroupOverlays(
+            vortexTask = vortexTask,
+            vortexProgressVal = vortexProgress.value,
+            vortexStartPos = vortexStartPos,
+            vortexTargetCenter = vortexTargetCenter,
+            vortexTargetStatus = vortexTargetStatus,
+            showVortexRing = showVortexRing,
+            vortexRingVal = vortexRingProgress.value,
+            draggedGroupName = draggedGroupName,
+            groupDragPosInRoot = groupDragPosInRoot,
+            groupDragVelX = groupDragVelX,
+            pal = pal
+        )
 
         // Quick Date Picker Popup (from clicking task date badge)
         quickDateTask?.let { dt ->
@@ -1056,56 +832,12 @@ internal fun MainTasksScreen(
 
         // Quick Links Popup (from clicking task links badge)
         quickLinksTask?.let { lt ->
-            Dialog(onDismissRequest = { quickLinksTask = null }) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(pal.card)
-                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            if (s.isEn) "Links · ${lt.title}" else "Вкладення · ${lt.title}",
-                            color = pal.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { quickLinksTask = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    lt.links.forEach { link ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(pal.bg.copy(alpha = 0.6f))
-                                .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    try {
-                                        val u = link.url.trim()
-                                        val fixed = if (u.startsWith("http://") || u.startsWith("https://")) u else "https://$u"
-                                        ctxMain.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fixed)))
-                                    } catch (_: Exception) {}
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Rounded.Link, null, tint = pal.sky, modifier = Modifier.size(16.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(link.label.ifBlank { link.url }, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (link.label.isNotBlank()) {
-                                    Text(link.url, color = pal.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            Icon(Icons.Rounded.OpenInNew, null, tint = pal.indigoLight, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-            }
+            QuickLinksPopupDialog(
+                task = lt,
+                pal = pal,
+                s = s,
+                onDismiss = { quickLinksTask = null }
+            )
         }
 
         // Floating Action Button (hidden inside Archive)
@@ -1809,3 +1541,350 @@ private fun TaskCardItem(
     }
 }
 
+@Composable
+private fun KaizenHeroProgressCard(
+    tasks: List<TaskItem>,
+    allSubsSize: Int,
+    gp: GlobalProgressStats,
+    isSyncing: Boolean,
+    pal: KaizenPalette,
+    s: KaizenStrings,
+    onOpenStats: () -> Unit
+) {
+    val doneSubs = gp.doneSteps
+    val totalSteps = gp.totalSteps
+    val totalPct = gp.pct
+    val activeCount = gp.activeTasks
+                // Tappable Hero Progress Card -> Opens Full Analytics Screen
+                val todayStr = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
+                val overdueCnt = remember(tasks) {
+                    tasks.count { t ->
+                        t.status != TaskStatus.DONE.serverValue && t.status != TaskStatus.ARCHIVE.serverValue &&
+                            t.due.length >= 10 && t.due.take(10) < todayStr
+                    }
+                }
+                val isAllDoneHero = gp.isAllDone
+                val heroInf = rememberInfiniteTransition(label = "hero_fx")
+                val zeroBreatheScale by heroInf.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.018f,
+                    animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "zeroBreathe"
+                )
+                val overduePulseAlpha by heroInf.animateFloat(
+                    initialValue = 0.42f,
+                    targetValue = 0.95f,
+                    animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "overduePulse"
+                )
+                val syncPulseAlpha by heroInf.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 0.14f,
+                    animationSpec = infiniteRepeatable(tween(680, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "syncPulse"
+                )
+                val doneShimmer by heroInf.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "doneShimmer"
+                )
+                // Gleam sweep triggered when a task or subtask is added
+                val gleamProgress = remember { Animatable(-0.5f) }
+                var prevTaskCount by remember { mutableStateOf(tasks.size) }
+                var prevSubCount by remember { mutableStateOf(allSubsSize) }
+                LaunchedEffect(tasks.size, allSubsSize) {
+                    if (tasks.size > prevTaskCount || allSubsSize > prevSubCount) {
+                        gleamProgress.snapTo(-0.5f)
+                        gleamProgress.animateTo(1.5f, tween(780, easing = FastOutSlowInEasing))
+                    }
+                    prevTaskCount = tasks.size
+                    prevSubCount = allSubsSize
+                }
+                val heroBg = if (isAllDoneHero) {
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7), Color(0xFF10B981)),
+                        start = Offset(doneShimmer * 220f, 0f),
+                        end = Offset(600f + doneShimmer * 260f, 240f)
+                    )
+                } else pal.heroBrush
+                val heroBorderColor = when {
+                    isAllDoneHero -> Color(0xFF6EE7B7).copy(alpha = 0.88f)
+                    overdueCnt > 0 -> Color(0xFFFB923C).copy(alpha = overduePulseAlpha)
+                    else -> Color.White.copy(alpha = 0.22f)
+                }
+                val animHeroPct by animateFloatAsState(
+                    targetValue = totalPct.toFloat(),
+                    animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                    label = "heroRingPct"
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            if (totalPct == 0 && !isAllDoneHero && overdueCnt == 0) {
+                                scaleX = zeroBreatheScale
+                                scaleY = zeroBreatheScale
+                            }
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(heroBg)
+                        .border(if (overdueCnt > 0 && !isAllDoneHero) 1.5.dp else 1.dp, heroBorderColor, RoundedCornerShape(20.dp))
+                        .clickable { onOpenStats() }
+                ) {
+                    if (isSyncing) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .background(Color.White.copy(alpha = syncPulseAlpha))
+                        )
+                    }
+                    if (gleamProgress.value in -0.45f..1.45f) {
+                        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                            val gx = size.width * gleamProgress.value
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent),
+                                    start = Offset(gx - 90f, 0f),
+                                    end = Offset(gx + 90f, size.height)
+                                )
+                            )
+                        }
+                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                s.totalProgress.uppercase(),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                            Icon(Icons.Rounded.BarChart, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(14.dp))
+                            if (isAllDoneHero) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.22f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (s.isEn) "All done!" else "Все виконано!", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else if (overdueCnt > 0) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xFFFB7185).copy(alpha = 0.28f))
+                                        .border(1.dp, Color(0xFFFDA4AF).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        (if (s.isEn) "Overdue: " else "Прострочено: ") + overdueCnt,
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            s.ofSubtasks(doneSubs, totalSteps),
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.20f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (isAllDoneHero) (if (s.isEn) "All ${gp.totalTasks} tasks done" else "Усі ${gp.totalTasks} задачі готові")
+                                    else (if (s.isEn) "Tasks: ${gp.doneTasks}/${gp.totalTasks} · Left: $activeCount" else "Задач: ${gp.doneTasks}/${gp.totalTasks} · Лишилось: $activeCount"),
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                if (s.isEn) "Stats ›" else "Прогрес ›",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.size(58.dp)) {
+                            val sw = 5.5.dp.toPx()
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.22f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = sw, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -90f,
+                                sweepAngle = (animHeroPct / 100f) * 360f,
+                                useCenter = false,
+                                style = Stroke(width = sw, cap = StrokeCap.Round)
+                            )
+                        }
+                        Text("${animHeroPct.roundToInt()}%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                }
+
+
+}
+
+@Composable
+private fun QuickLinksPopupDialog(
+    task: TaskItem,
+    pal: KaizenPalette,
+    s: KaizenStrings,
+    onDismiss: () -> Unit
+) {
+    val ctxMain = LocalContext.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(pal.card)
+                .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    if (s.isEn) "Links · ${task.title}" else "Вкладення · ${task.title}",
+                    color = pal.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+            task.links.forEach { link ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(pal.bg.copy(alpha = 0.6f))
+                        .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                        .clickable {
+                            try {
+                                val u = link.url.trim()
+                                val fixed = if (u.startsWith("http://") || u.startsWith("https://")) u else "https://$u"
+                                ctxMain.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fixed)))
+                            } catch (_: Exception) {}
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Link, null, tint = pal.sky, modifier = Modifier.size(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(link.label.ifBlank { link.url }, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (link.label.isNotBlank()) {
+                            Text(link.url, color = pal.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Icon(Icons.Rounded.OpenInNew, null, tint = pal.indigoLight, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VortexAndGroupOverlays(
+    vortexTask: TaskItem?,
+    vortexProgressVal: Float,
+    vortexStartPos: Offset,
+    vortexTargetCenter: Offset,
+    vortexTargetStatus: String?,
+    showVortexRing: Boolean,
+    vortexRingVal: Float,
+    draggedGroupName: String?,
+    groupDragPosInRoot: Offset,
+    groupDragVelX: Float,
+    pal: KaizenPalette
+) {
+    val density = LocalDensity.current
+    vortexTask?.let { vt ->
+        var vSize by remember { mutableStateOf(IntSize.Zero) }
+        val p = vortexProgressVal
+        val curX = vortexStartPos.x + (vortexTargetCenter.x - vortexStartPos.x) * p
+        val curY = vortexStartPos.y + (vortexTargetCenter.y - vortexStartPos.y) * p
+        val vScale = (0.86f * (1f - p * 0.86f)).coerceAtLeast(0.08f)
+        val vAlpha = (1f - ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val vRot = p * 22f
+        val accentCol = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
+        Box(
+            modifier = Modifier
+                .onSizeChanged { vSize = it }
+                .offset { IntOffset((curX - vSize.width / 2f).roundToInt(), (curY - vSize.height / 2f).roundToInt()) }
+                .graphicsLayer {
+                    scaleX = vScale; scaleY = vScale; rotationZ = vRot; alpha = vAlpha; shadowElevation = 24f * (1f - p)
+                }
+                .width(220.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(pal.card)
+                .border(2.dp, accentCol, RoundedCornerShape(16.dp))
+                .padding(12.dp)
+        ) {
+            Text(vt.title, color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    if (showVortexRing) {
+        val rp = vortexRingVal
+        val ringColor = if (vortexTargetStatus == "done") pal.emerald else pal.indigoLight
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = ringColor.copy(alpha = (1f - rp) * 0.82f),
+                radius = (14.dp + 38.dp * rp).toPx(),
+                center = vortexTargetCenter,
+                style = Stroke(width = (3.5.dp * (1f - rp * 0.65f)).toPx())
+            )
+        }
+    }
+    draggedGroupName?.let { dg ->
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        Box(
+            modifier = Modifier
+                .onSizeChanged { pillSize = it }
+                .offset {
+                    IntOffset(
+                        (groupDragPosInRoot.x - pillSize.width / 2f).roundToInt(),
+                        (groupDragPosInRoot.y - pillSize.height - with(density) { 26.dp.toPx() }).roundToInt()
+                    )
+                }
+                .graphicsLayer {
+                    rotationZ = (groupDragVelX * 0.22f).coerceIn(-4f, 4f)
+                    scaleX = 1.04f; scaleY = 1.04f; shadowElevation = 24f
+                }
+                .clip(RoundedCornerShape(12.dp))
+                .background(pal.card)
+                .border(1.5.dp, pal.indigoLight, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.DragIndicator, null, tint = pal.indigoLight, modifier = Modifier.size(16.dp))
+                Text(dg.uppercase(), color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+            }
+        }
+    }
+}

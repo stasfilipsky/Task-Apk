@@ -407,58 +407,60 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         tasks = tasks,
                         knownGroups = knownGroups,
                         collapsedGroups = collapsedGroupsSet,
-                        onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
                         filter = filter,
                         isSyncing = isSyncing,
                         isOffline = isOffline,
                         groupBy = groupBy,
                         pal = pal,
                         s = s,
-                        onFilterChange = { vm.setFilter(it) },
-                        onToggleGroupBy = { vm.toggleGroupBy() },
-                        onSync = { vm.sync() },
-                        onOpenSettings = { showSettingsDialog = true },
-                        onOpenStats = { vm.openStats(true) },
-                        onOpenNew = { prefill ->
-                            newTaskPrefillGroup = prefill
-                            showNewDialog = true
-                        },
-                        onOpenTask = { openLightboxIdx = -1; vm.openTask(it) },
-                        onOpenTaskPhoto = { tid -> openLightboxIdx = 0; vm.openTask(tid) },
-                        onToggleSub = { tid, sid, deferMove -> vm.toggleSubtask(tid, sid, deferStatusMove = deferMove) },
-                        onAddSubtaskInline = { tid, txt -> vm.addSubtask(tid, txt) },
-                        onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },
-                        onFlushDeferredDone = { ids -> vm.flushDeferredDoneTasks(ids) },
-                        onQuickToggleDone = { t ->
-                            if (t.status == TaskStatus.DONE.serverValue) {
-                                vm.moveTaskToStatus(t.id, TaskStatus.IN_PROGRESS.serverValue, showUndo = true)
-                            } else if (t.subtasks.isEmpty()) {
-                                completeConfirmTask = t
-                            } else if (t.hasIncompleteSubtasks()) {
-                                vm.showToast(s.doneGuardMsg)
-                            } else {
-                                vm.moveTaskToStatus(t.id, TaskStatus.DONE.serverValue, showUndo = true)
-                            }
-                        },
-                        onDropToStatus = { taskId, targetStatus ->
-                            val t = tasks.find { it.id == taskId }
-                            if (t != null) {
-                                if (targetStatus == TaskStatus.DONE.serverValue && t.subtasks.isEmpty() && t.status != TaskStatus.DONE.serverValue) {
+                        actions = MainTasksActions(
+                            onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
+                            onFilterChange = { vm.setFilter(it) },
+                            onToggleGroupBy = { vm.toggleGroupBy() },
+                            onSync = { vm.sync() },
+                            onOpenSettings = { showSettingsDialog = true },
+                            onOpenStats = { vm.openStats(true) },
+                            onOpenNew = { prefill ->
+                                newTaskPrefillGroup = prefill
+                                showNewDialog = true
+                            },
+                            onOpenTask = { openLightboxIdx = -1; vm.openTask(it) },
+                            onOpenTaskPhoto = { tid -> openLightboxIdx = 0; vm.openTask(tid) },
+                            onToggleSub = { tid, sid, deferMove -> vm.toggleSubtask(tid, sid, deferStatusMove = deferMove) },
+                            onAddSubtaskInline = { tid, txt -> vm.addSubtask(tid, txt) },
+                            onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },
+                            onFlushDeferredDone = { ids -> vm.flushDeferredDoneTasks(ids) },
+                            onQuickToggleDone = { t ->
+                                if (t.status == TaskStatus.DONE.serverValue) {
+                                    vm.moveTaskToStatus(t.id, TaskStatus.IN_PROGRESS.serverValue, showUndo = true)
+                                } else if (t.subtasks.isEmpty()) {
                                     completeConfirmTask = t
+                                } else if (t.hasIncompleteSubtasks()) {
+                                    vm.showToast(s.doneGuardMsg)
                                 } else {
-                                    vm.moveTaskToStatus(taskId, targetStatus, showUndo = true)
+                                    vm.moveTaskToStatus(t.id, TaskStatus.DONE.serverValue, showUndo = true)
                                 }
+                            },
+                            onDropToStatus = { taskId, targetStatus ->
+                                val t = tasks.find { it.id == taskId }
+                                if (t != null) {
+                                    if (targetStatus == TaskStatus.DONE.serverValue && t.subtasks.isEmpty() && t.status != TaskStatus.DONE.serverValue) {
+                                        completeConfirmTask = t
+                                    } else {
+                                        vm.moveTaskToStatus(taskId, targetStatus, showUndo = true)
+                                    }
+                                }
+                            },
+                            onDropToGroup = { taskId, targetGroup ->
+                                vm.moveTaskToGroup(taskId, targetGroup)
+                            },
+                            onReorderTask = { srcId, tgtId, insertBefore ->
+                                vm.reorderTask(srcId, tgtId, insertBefore)
+                            },
+                            onReorderGroups = { fromG, toG, insertBefore ->
+                                vm.reorderGroups(fromG, toG, insertBefore)
                             }
-                        },
-                        onDropToGroup = { taskId, targetGroup ->
-                            vm.moveTaskToGroup(taskId, targetGroup)
-                        },
-                        onReorderTask = { srcId, tgtId, insertBefore ->
-                            vm.reorderTask(srcId, tgtId, insertBefore)
-                        },
-                        onReorderGroups = { fromG, toG, insertBefore ->
-                            vm.reorderGroups(fromG, toG, insertBefore)
-                        }
+                        )
                     )
                 }
             }
