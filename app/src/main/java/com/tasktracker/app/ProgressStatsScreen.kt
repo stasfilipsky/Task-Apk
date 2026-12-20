@@ -39,11 +39,12 @@ import kotlin.math.roundToInt
 internal fun ProgressStatsScreen(
     tasks: List<TaskItem>,
     knownGroups: List<String>,
-    completionHistory: Map<String, Int>,
+    completionHistory: Map<String, DayCompletion>,
     autoArchiveDays: Int,
     pal: KaizenPalette,
     s: KaizenStrings,
     onBack: () -> Unit,
+    onOpenFocus: (String) -> Unit,
     onSetAutoArchiveDays: (Int) -> Unit,
     onArchiveAllDone: () -> Unit,
     onOpenTask: (String) -> Unit,
@@ -60,44 +61,52 @@ internal fun ProgressStatsScreen(
 
     val cal = Calendar.getInstance()
     val today = "%04d-%02d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
-    val overdueCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.due.isNotBlank() && it.due < today }
-    val todayCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.due == today }
+    val overdueCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.due.length >= 10 && it.due.take(10) < today }
+    val todayCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.due.length >= 10 && it.due.take(10) == today }
     val highCount = tasks.count { it.status != TaskStatus.DONE.serverValue && it.status != TaskStatus.ARCHIVE.serverValue && it.priority == "Високий" }
 
-    // Last 7 days history + streak
-    val last7Days = remember(completionHistory) {
+    // Productive Days toggle & aggregations (by weekday Mon..Sun + record date)
+    var prodMode by remember { mutableStateOf("tasks") } // "tasks" | "subtasks"
+    val weekdayLabels = if (s.isEn) listOf("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su") else listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд")
+    val weekdayStats = remember(completionHistory) {
         val fmtKey = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val fmtLbl = SimpleDateFormat(if (s.isEn) "EEE" else "EE", if (s.isEn) Locale.US else Locale("uk"))
-        (6 downTo 0).map { offset ->
-            val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }
-            val key = fmtKey.format(c.time)
-            val lbl = fmtLbl.format(c.time).take(2).replaceFirstChar { it.uppercase() }
-            lbl to (completionHistory[key] ?: 0)
-        }
-    }
-    val doneLast7 = last7Days.sumOf { it.second }
-    val maxDayVal = last7Days.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
-    val streakDays = remember(completionHistory) {
-        val fmtKey = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        var streak = 0
-        val c = Calendar.getInstance()
-        while (true) {
-            val k = fmtKey.format(c.time)
-            if ((completionHistory[k] ?: 0) > 0) {
-                streak++
-                c.add(Calendar.DAY_OF_YEAR, -1)
-            } else {
-                // Allow today to still be 0 if yesterday was active
-                if (streak == 0) {
-                    c.add(Calendar.DAY_OF_YEAR, -1)
-                    if ((completionHistory[fmtKey.format(c.time)] ?: 0) > 0) {
-                        continue
-                    }
+        val taskArr = IntArray(7)
+        val subArr = IntArray(7)
+        completionHistory.forEach { (dateStr, dc) ->
+            try {
+                val parsed = fmtKey.parse(dateStr) ?: return@forEach
+                val c = Calendar.getInstance().apply { time = parsed }
+                val idx = when (c.get(Calendar.DAY_OF_WEEK)) {
+                    Calendar.MONDAY -> 0
+                    Calendar.TUESDAY -> 1
+                    Calendar.WEDNESDAY -> 2
+                    Calendar.THURSDAY -> 3
+                    Calendar.FRIDAY -> 4
+                    Calendar.SATURDAY -> 5
+                    Calendar.SUNDAY -> 6
+                    else -> 0
                 }
-                break
-            }
+                taskArr[idx] += dc.tasks
+                subArr[idx] += dc.subtasks
+            } catch (_: Throwable) {}
         }
-        streak
+        Pair(taskArr.toList(), subArr.toList())
+    }
+    val activeWeekdayCounts = if (prodMode == "tasks") weekdayStats.first else weekdayStats.second
+    val totalInMode = activeWeekdayCounts.sum()
+    val maxWeekdayVal = activeWeekdayCounts.maxOrNull() ?: 0
+    val bestWeekdayIdx = if (maxWeekdayVal > 0) activeWeekdayCounts.indexOf(maxWeekdayVal) else -1
+    val recordEntry = remember(completionHistory, prodMode) {
+        val fmtKey = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val fmtOut = SimpleDateFormat("d MMM", if (s.isEn) Locale.US else Locale("uk"))
+        val best = completionHistory.entries.maxByOrNull { (_, dc) -> if (prodMode == "tasks") dc.tasks else dc.subtasks }
+        if (best != null) {
+            val v = if (prodMode == "tasks") best.value.tasks else best.value.subtasks
+            if (v > 0) {
+                val lbl = try { fmtKey.parse(best.key)?.let { fmtOut.format(it) } ?: best.key } catch (_: Throwable) { best.key }
+                lbl to best.value
+            } else null
+        } else null
     }
 
     val remSteps = (gp.totalSteps - gp.doneSteps).coerceAtLeast(0)
@@ -213,32 +222,54 @@ internal fun ProgressStatsScreen(
             item {
                 Column(Modifier.stagger(1), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(s.statsFocus.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(
-                            Triple(s.statsOverdue, overdueCount, Color(0xFFF43F5E)),
-                            Triple(s.statsToday, todayCount, pal.amber),
-                            Triple(s.statsHigh, highCount, pal.indigoLight)
-                        ).forEach { (lbl, cnt, col) ->
-                            Column(
+                            Triple("overdue", if (s.isEn) "Overdue" else "Прострочено", overdueCount to Color(0xFFF43F5E)),
+                            Triple("today", if (s.isEn) "Last day" else "Останній день", todayCount to pal.amber),
+                            Triple("high", if (s.isEn) "High priority" else "Високий пріоритет", highCount to pal.indigoLight)
+                        ).forEach { (mode, lbl, pair) ->
+                            val (cnt, col) = pair
+                            val active = cnt > 0
+                            Box(
                                 Modifier
                                     .weight(1f)
+                                    .fillMaxHeight()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(pal.card)
-                                    .border(1.dp, pal.border, RoundedCornerShape(16.dp))
-                                    .padding(vertical = 14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .background(if (active) col.copy(alpha = 0.09f) else pal.card)
+                                    .border(1.dp, if (active) col.copy(alpha = 0.36f) else pal.border, RoundedCornerShape(16.dp))
+                                    .clickable { onOpenFocus(mode) }
+                                    .padding(horizontal = 8.dp, vertical = 12.dp)
                             ) {
-                                Text("$cnt", color = if (cnt > 0) col else pal.textSecondary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                                Text(lbl, color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = if (active) col.copy(alpha = 0.72f) else pal.textSecondary.copy(alpha = 0.42f),
+                                    modifier = Modifier.size(14.dp).align(Alignment.TopEnd)
+                                )
+                                Column(
+                                    Modifier.fillMaxWidth().align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("$cnt", color = if (active) col else pal.textSecondary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(
+                                        lbl,
+                                        color = pal.textSecondary,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 2. History & Streak Card
+            // 2. Productive Days Card (Tasks | Subtasks toggle, no streaks)
             item {
+                val modeColor = if (prodMode == "tasks") pal.emerald else pal.indigoLight
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -249,10 +280,42 @@ internal fun ProgressStatsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        if (s.isEn) "ACTIVITY & STREAK" else "АКТИВНІСТЬ ТА УСПІХИ",
-                        color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp
-                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            if (s.isEn) "PRODUCTIVE DAYS" else "ПРОДУКТИВНІ ДНІ",
+                            color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp
+                        )
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(pal.bg.copy(alpha = 0.7f))
+                                .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            listOf(
+                                "tasks" to (if (s.isEn) "Tasks" else "Задачі"),
+                                "subtasks" to (if (s.isEn) "Steps" else "Підзадачі")
+                            ).forEach { (id, lbl) ->
+                                val active = prodMode == id
+                                val c = if (id == "tasks") pal.emerald else pal.indigoLight
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) c.copy(alpha = 0.20f) else Color.Transparent)
+                                        .clickable { prodMode = id }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(lbl, color = if (active) c else pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(
                             Modifier
@@ -262,8 +325,16 @@ internal fun ProgressStatsScreen(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text("$streakDays ${if (s.isEn) "d" else "д"}", color = pal.amber, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                            Text(if (s.isEn) "Streak" else "Серія днів", color = pal.textSecondary, fontSize = 10.sp)
+                            Text(
+                                if (bestWeekdayIdx >= 0) weekdayLabels[bestWeekdayIdx] else "—",
+                                color = if (bestWeekdayIdx >= 0) modeColor else pal.textSecondary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                if (s.isEn) "Top weekday" else "Найпродуктивніший день",
+                                color = pal.textSecondary, fontSize = 9.sp
+                            )
                         }
                         Column(
                             Modifier
@@ -273,36 +344,87 @@ internal fun ProgressStatsScreen(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text("$doneLast7", color = pal.emerald, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                            Text(if (s.isEn) "Done in 7 days" else "Зроблено за 7 днів", color = pal.textSecondary, fontSize = 10.sp)
+                            Text(
+                                recordEntry?.first ?: "—",
+                                color = if (recordEntry != null) modeColor else pal.textSecondary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                if (recordEntry != null) {
+                                    val dc = recordEntry.second
+                                    if (s.isEn) "Record · ${dc.tasks}t / ${dc.subtasks}s" else "Рекорд · ${dc.tasks} зад. / ${dc.subtasks} кр."
+                                } else {
+                                    if (s.isEn) "Record day" else "Рекордний день"
+                                },
+                                color = pal.textSecondary, fontSize = 9.sp
+                            )
                         }
                     }
-                    // Mini 7-day bar chart
-                    Row(
-                        Modifier.fillMaxWidth().height(74.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        last7Days.forEach { (lbl, dayCount) ->
-                            val frac = ((dayCount.toFloat() / maxDayVal) * barsProgress.value).coerceIn(0f, 1f)
-                            Column(
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                verticalArrangement = Arrangement.Bottom,
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                if (dayCount > 0) {
-                                    Text("$dayCount", color = pal.indigoLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+
+                    if (totalInMode == 0) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(pal.bg.copy(alpha = 0.4f))
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (s.isEn) "Complete tasks or steps to see your weekday rhythm here"
+                                else "Закрий кілька задач або підзадач — тут з'явиться твій ритм по днях тижня",
+                                color = pal.textSecondary,
+                                fontSize = 11.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    } else {
+                        val denom = maxWeekdayVal.coerceAtLeast(1)
+                        Row(
+                            Modifier.fillMaxWidth().height(78.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            weekdayLabels.forEachIndexed { idx, lbl ->
+                                val dayCount = activeWeekdayCounts[idx]
+                                val isPeak = idx == bestWeekdayIdx && dayCount > 0
+                                val frac = ((dayCount.toFloat() / denom) * barsProgress.value).coerceIn(0f, 1f)
+                                Column(
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.Bottom,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    if (dayCount > 0) {
+                                        Text(
+                                            "$dayCount",
+                                            color = if (isPeak) modeColor else pal.textSecondary,
+                                            fontSize = 9.sp,
+                                            fontWeight = if (isPeak) FontWeight.ExtraBold else FontWeight.SemiBold
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(0.72f)
+                                            .height((4.dp + 40.dp * frac))
+                                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                            .background(
+                                                when {
+                                                    isPeak -> modeColor
+                                                    dayCount > 0 -> modeColor.copy(alpha = 0.42f)
+                                                    else -> pal.border.copy(alpha = 0.38f)
+                                                }
+                                            )
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        lbl,
+                                        color = if (isPeak) pal.textPrimary else pal.textSecondary,
+                                        fontSize = 9.sp,
+                                        fontWeight = if (isPeak) FontWeight.Bold else FontWeight.Medium
+                                    )
                                 }
-                                Spacer(Modifier.height(2.dp))
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(0.72f)
-                                        .height((4.dp + 38.dp * frac))
-                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                        .background(if (dayCount > 0) pal.indigoLight else pal.border.copy(alpha = 0.45f))
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(lbl, color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }

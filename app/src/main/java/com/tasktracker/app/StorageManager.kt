@@ -339,27 +339,148 @@ class StorageManager(context: Context) {
         if (map.remove(taskId) != null) saveLongMap("kaizendo_done_at", map)
     }
 
-    fun loadCompletionHistory(): MutableMap<String, Int> {
-        val raw = prefs.getString("kaizendo_completion_history", null) ?: return mutableMapOf()
+    private fun todayKey(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    private fun loadStringMap(prefKey: String): MutableMap<String, String> {
+        val raw = prefs.getString(prefKey, null) ?: return mutableMapOf()
         return try {
             val obj = JSONObject(raw)
-            val map = mutableMapOf<String, Int>()
-            obj.keys().forEach { k -> map[k] = obj.optInt(k, 0) }
+            val map = mutableMapOf<String, String>()
+            obj.keys().forEach { k ->
+                val v = obj.optString(k, "")
+                if (v.isNotBlank()) map[k] = v
+            }
             map
         } catch (_: Throwable) {
             mutableMapOf()
         }
     }
 
-    fun recordCompletionToday(delta: Int = 1) {
-        if (delta == 0) return
-        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        val map = loadCompletionHistory()
-        val next = ((map[day] ?: 0) + delta).coerceAtLeast(0)
-        if (next == 0) map.remove(day) else map[day] = next
+    private fun saveStringMap(prefKey: String, map: Map<String, String>) {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(prefKey, obj.toString()).apply()
+    }
+
+    fun loadCompletionHistory(): MutableMap<String, DayCompletion> {
+        val raw = prefs.getString("kaizendo_completion_history", null) ?: return mutableMapOf()
+        return try {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, DayCompletion>()
+            obj.keys().forEach { k ->
+                val subObj = obj.optJSONObject(k)
+                if (subObj != null) {
+                    map[k] = DayCompletion(
+                        tasks = subObj.optInt("t", 0).coerceAtLeast(0),
+                        subtasks = subObj.optInt("s", 0).coerceAtLeast(0)
+                    )
+                } else {
+                    // Backward compatibility with legacy Int entries
+                    val legacy = obj.optInt(k, 0).coerceAtLeast(0)
+                    if (legacy > 0) map[k] = DayCompletion(tasks = 0, subtasks = legacy)
+                }
+            }
+            map
+        } catch (_: Throwable) {
+            mutableMapOf()
+        }
+    }
+
+    private fun saveCompletionHistory(map: Map<String, DayCompletion>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            if (v.tasks > 0 || v.subtasks > 0) {
+                val entry = JSONObject()
+                entry.put("t", v.tasks.coerceAtLeast(0))
+                entry.put("s", v.subtasks.coerceAtLeast(0))
+                obj.put(k, entry)
+            }
+        }
         prefs.edit().putString("kaizendo_completion_history", obj.toString()).apply()
+    }
+
+    private fun adjustDayCompletion(day: String, taskDelta: Int = 0, subDelta: Int = 0) {
+        if (day.isBlank() || (taskDelta == 0 && subDelta == 0)) return
+        val map = loadCompletionHistory()
+        val cur = map[day] ?: DayCompletion()
+        val next = DayCompletion(
+            tasks = (cur.tasks + taskDelta).coerceAtLeast(0),
+            subtasks = (cur.subtasks + subDelta).coerceAtLeast(0)
+        )
+        if (next.tasks == 0 && next.subtasks == 0) map.remove(day) else map[day] = next
+        saveCompletionHistory(map)
+    }
+
+    fun recordTaskDone(taskId: String) {
+        val dates = loadStringMap("kaizendo_task_done_dates")
+        val day = todayKey()
+        if (dates[taskId] == day) return
+        dates[taskId] = day
+        saveStringMap("kaizendo_task_done_dates", dates)
+        adjustDayCompletion(day, taskDelta = 1)
+    }
+
+    fun rollbackTaskDone(taskId: String) {
+        val dates = loadStringMap("kaizendo_task_done_dates")
+        val recordedDay = dates.remove(taskId)
+        if (recordedDay != null) {
+            saveStringMap("kaizendo_task_done_dates", dates)
+            adjustDayCompletion(recordedDay, taskDelta = -1)
+        } else {
+            adjustDayCompletion(todayKey(), taskDelta = -1)
+        }
+    }
+
+    fun recordSubtaskDone(subId: String) {
+        val dates = loadStringMap("kaizendo_sub_done_dates")
+        val day = todayKey()
+        if (dates[subId] == day) return
+        dates[subId] = day
+        saveStringMap("kaizendo_sub_done_dates", dates)
+        adjustDayCompletion(day, subDelta = 1)
+    }
+
+    fun rollbackSubtaskDone(subId: String) {
+        val dates = loadStringMap("kaizendo_sub_done_dates")
+        val recordedDay = dates.remove(subId)
+        if (recordedDay != null) {
+            saveStringMap("kaizendo_sub_done_dates", dates)
+            adjustDayCompletion(recordedDay, subDelta = -1)
+        } else {
+            adjustDayCompletion(todayKey(), subDelta = -1)
+        }
+    }
+
+    fun loadProjectStyles(): MutableMap<String, ProjectStyle> {
+        val raw = prefs.getString("kaizendo_project_styles", null) ?: return mutableMapOf()
+        return try {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, ProjectStyle>()
+            obj.keys().forEach { name ->
+                val st = obj.optJSONObject(name) ?: return@forEach
+                map[name] = ProjectStyle(
+                    colorHex = st.optString("color", "#818CF8").ifBlank { "#818CF8" },
+                    iconKey = st.optString("icon", "target").ifBlank { "target" },
+                    goal = st.optString("goal", "")
+                )
+            }
+            map
+        } catch (_: Throwable) {
+            mutableMapOf()
+        }
+    }
+
+    fun saveProjectStyles(map: Map<String, ProjectStyle>) {
+        val obj = JSONObject()
+        map.forEach { (name, st) ->
+            val o = JSONObject()
+            o.put("color", st.colorHex)
+            o.put("icon", st.iconKey)
+            o.put("goal", st.goal)
+            obj.put(name, o)
+        }
+        prefs.edit().putString("kaizendo_project_styles", obj.toString()).apply()
     }
 
     fun clearCachedTasksOnly() {

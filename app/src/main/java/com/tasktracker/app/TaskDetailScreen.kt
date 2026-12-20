@@ -110,7 +110,10 @@ internal fun TaskDetailScreen(
     onDeleteImage: (Int) -> Unit,
     onAutoSaveDescription: (String) -> Unit,
     onShowToast: (String) -> Unit,
-    initialLightboxIdx: Int = -1
+    initialLightboxIdx: Int = -1,
+    existingProjects: List<String> = emptyList(),
+    projectStyles: Map<String, ProjectStyle> = emptyMap(),
+    onSaveProjectStyle: (String, ProjectStyle) -> Unit = { _, _ -> }
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -135,6 +138,7 @@ internal fun TaskDetailScreen(
     }
     var status by remember(task.id) { mutableStateOf(task.status) }
     var project by remember(task.id) { mutableStateOf(task.project) }
+    var showProjectPicker by remember { mutableStateOf(false) }
     var group by remember(task.id) { mutableStateOf(task.group) }
     var priority by remember(task.id) { mutableStateOf(task.priority) }
     var due by remember(task.id) { mutableStateOf(task.due) }
@@ -427,28 +431,39 @@ internal fun TaskDetailScreen(
                         Column(Modifier.weight(1f)) {
                             Text(s.projectLbl.uppercase(), color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
-                            Box(
+                            val curProjStyle = projectStyles[project] ?: ProjectStyle()
+                            val curProjAccent = parseHexColor(curProjStyle.colorHex, pal.indigoLight)
+                            Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(50.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(pal.inputBg)
-                                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.CenterStart
+                                    .border(1.dp, curProjAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .clickable { showProjectPicker = true }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                BasicTextField(
-                                    value = project,
-                                    onValueChange = { project = it },
-                                    singleLine = true,
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        color = pal.textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    cursorBrush = SolidColor(pal.indigoLight),
-                                    modifier = Modifier.fillMaxWidth()
+                                Box(
+                                    Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(curProjAccent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ProjectVectorIcon(curProjStyle.iconKey, curProjAccent, size = 14.dp)
+                                }
+                                Text(
+                                    project.ifBlank { s.defaultProject },
+                                    color = pal.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = pal.textSecondary, modifier = Modifier.size(16.dp))
                             }
                         }
                         Column(Modifier.weight(1f)) {
@@ -1103,6 +1118,23 @@ internal fun TaskDetailScreen(
                 remindAt = it
                 showRemindPicker = false
                 onShowToast("${s.reminderLbl}: ${s.formatDateTime(it)}")
+            }
+        )
+    }
+
+    if (showProjectPicker) {
+        val projList = (existingProjects + project).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        ProjectPickerDialog(
+            currentProject = project,
+            existingProjects = projList,
+            projectStyles = projectStyles,
+            pal = pal,
+            s = s,
+            onDismiss = { showProjectPicker = false },
+            onSelect = { np, customStyle ->
+                if (customStyle != null) onSaveProjectStyle(np, customStyle)
+                project = np
+                showProjectPicker = false
             }
         )
     }
