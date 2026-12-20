@@ -342,27 +342,6 @@ class StorageManager(context: Context) {
     private fun todayKey(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
-    private fun loadStringMap(prefKey: String): MutableMap<String, String> {
-        val raw = prefs.getString(prefKey, null) ?: return mutableMapOf()
-        return try {
-            val obj = JSONObject(raw)
-            val map = mutableMapOf<String, String>()
-            obj.keys().forEach { k ->
-                val v = obj.optString(k, "")
-                if (v.isNotBlank()) map[k] = v
-            }
-            map
-        } catch (_: Throwable) {
-            mutableMapOf()
-        }
-    }
-
-    private fun saveStringMap(prefKey: String, map: Map<String, String>) {
-        val obj = JSONObject()
-        map.forEach { (k, v) -> obj.put(k, v) }
-        prefs.edit().putString(prefKey, obj.toString()).apply()
-    }
-
     fun loadCompletionHistory(): MutableMap<String, DayCompletion> {
         val raw = prefs.getString("kaizendo_completion_history", null) ?: return mutableMapOf()
         return try {

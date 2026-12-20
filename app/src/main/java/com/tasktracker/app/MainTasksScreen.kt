@@ -757,7 +757,7 @@ internal fun MainTasksScreen(
                     .graphicsLayer {
                         scaleX = ghostScale
                         scaleY = ghostScale
-                        rotationZ = animateFloatAsState(targetValue = ghostTilt, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), label = "smoothTilt").value
+                        rotationZ = ghostTilt
                         alpha = if (overTab) 0.94f else 0.98f
                         shadowElevation = 28f
                     }

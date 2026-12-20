@@ -840,7 +840,7 @@ internal fun QuickStatusDialog(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun StandaloneLightboxDialog(
-    images: List<TaskImage>,
+    images: List<ImageItem>,
     initialIndex: Int = 0,
     onDismiss: () -> Unit
 ) {
