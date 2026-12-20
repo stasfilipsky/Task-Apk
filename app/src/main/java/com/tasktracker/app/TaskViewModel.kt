@@ -33,6 +33,7 @@ data class UndoStatusAction(
 class TaskViewModel(application: Application) : AndroidViewModel(application) {
     val storage = StorageManager(application)
     private val appCtx: Context = application.applicationContext
+    private val syncMutex = Mutex()
 
     private val _tasks = MutableStateFlow(applySavedOrder(storage.loadTasks()))
     val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
@@ -338,7 +339,6 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         WidgetUpdater.refreshAll(appCtx)
     }
 
-    private val syncMutex = Mutex()
 
     private suspend fun drainQueue(url: String, token: String) {
         while (true) {

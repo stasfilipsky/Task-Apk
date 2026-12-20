@@ -341,7 +341,7 @@ internal fun ProgressStatsScreen(
                                 Box(
                                     Modifier
                                         .fillMaxHeight()
-                                        .weight((cnt.toFloat() / totalAll) * barsProgress.value.coerceAtLeast(0.001f))
+                                        .weight(((cnt.toFloat() / totalAll) * barsProgress.value).coerceAtLeast(0.001f))
                                         .background(col)
                                 )
                             }

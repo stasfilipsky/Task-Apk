@@ -215,7 +215,7 @@ class StorageManager(context: Context) {
         val raw = prefs.getString("pending_queue", null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            (0 until arr.length()).map { arr.getJSONObject(it) }
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
         } catch (e: Exception) {
             emptyList()
         }

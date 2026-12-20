@@ -13,7 +13,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val title = intent.getStringExtra(ReminderManager.EXTRA_TASK_TITLE) ?: "KaizenDO"
         val group = intent.getStringExtra(ReminderManager.EXTRA_TASK_GROUP) ?: ""
         val remindAt = intent.getStringExtra(ReminderManager.EXTRA_REMIND_AT) ?: ""
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val storage = StorageManager(context)
         val nId = ReminderManager.notifId(taskId)
 
