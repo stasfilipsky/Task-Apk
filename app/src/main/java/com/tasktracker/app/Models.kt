@@ -208,14 +208,3 @@ fun computeGlobalProgress(tasks: List<TaskItem>): GlobalProgressStats {
     val isAllDone = nonArch.isNotEmpty() && activeTasks == 0 && doneSteps == totalSteps
     return GlobalProgressStats(doneSteps, totalSteps, doneTasks, nonArch.size, activeTasks, pct, isAllDone)
 }
-
-data class DayCompletion(
-    val tasks: Int = 0,
-    val subtasks: Int = 0
-)
-
-data class ProjectStyle(
-    val colorHex: String = "#818CF8",
-    val iconKey: String = "target",
-    val goal: String = ""
-)

@@ -33,7 +33,6 @@ data class UndoStatusAction(
 class TaskViewModel(application: Application) : AndroidViewModel(application) {
     val storage = StorageManager(application)
     private val appCtx: Context = application.applicationContext
-    private val syncMutex = Mutex()
 
     private val _tasks = MutableStateFlow(applySavedOrder(storage.loadTasks()))
     val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
@@ -85,58 +84,12 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
     private val _autoArchiveDays = MutableStateFlow(storage.autoArchiveDays)
     val autoArchiveDays: StateFlow<Int> = _autoArchiveDays.asStateFlow()
 
-    var hasShownSplash: Boolean = false
-
-    private val _openProjectName = MutableStateFlow<String?>(null)
-    val openProjectName: StateFlow<String?> = _openProjectName.asStateFlow()
-
-    private val _focusMode = MutableStateFlow<String?>(null)
-    val focusMode: StateFlow<String?> = _focusMode.asStateFlow()
-
-    private val _projectStyles = MutableStateFlow(storage.loadProjectStyles().toMap())
-    val projectStyles: StateFlow<Map<String, ProjectStyle>> = _projectStyles.asStateFlow()
-
     private val _completionHistory = MutableStateFlow(storage.loadCompletionHistory().toMap())
-    val completionHistory: StateFlow<Map<String, DayCompletion>> = _completionHistory.asStateFlow()
+    val completionHistory: StateFlow<Map<String, Int>> = _completionHistory.asStateFlow()
 
-    private fun refreshHistory() {
+    private fun bumpCompletionHistory(delta: Int = 1) {
+        storage.recordCompletionToday(delta)
         _completionHistory.value = storage.loadCompletionHistory().toMap()
-    }
-
-    fun openProject(name: String?) {
-        _openProjectName.value = name?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    fun openFocus(mode: String?) {
-        _focusMode.value = mode
-    }
-
-    fun saveProjectStyle(name: String, style: ProjectStyle) {
-        val clean = name.trim()
-        if (clean.isEmpty()) return
-        val map = storage.loadProjectStyles()
-        map[clean] = style
-        storage.saveProjectStyles(map)
-        _projectStyles.value = map.toMap()
-    }
-
-    fun updateTaskPriority(taskId: String, newPriority: String) {
-        val current = _tasks.value.find { it.id == taskId } ?: return
-        if (current.priority == newPriority) return
-        val updated = current.copy(priority = newPriority)
-        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
-        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
-    }
-
-    fun updateTaskProject(taskId: String, newProject: String, customStyle: ProjectStyle? = null) {
-        val clean = newProject.trim()
-        if (clean.isEmpty()) return
-        if (customStyle != null) saveProjectStyle(clean, customStyle)
-        val current = _tasks.value.find { it.id == taskId } ?: return
-        if (current.project == clean) return
-        val updated = current.copy(project = clean)
-        commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
-        pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
     }
 
     fun setAutoArchiveDays(days: Int) {
@@ -209,16 +162,12 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
             if (t.id in taskIds && t.status == TaskStatus.DONE.serverValue && t.hasIncompleteSubtasks()) {
                 moved = true
                 storage.clearDoneAt(t.id)
-                storage.rollbackTaskDone(t.id)
                 val upd = t.copy(status = TaskStatus.IN_PROGRESS.serverValue)
                 pushOrQueue("saveTask", JSONObject().apply { put("task", upd.toJson()) })
                 upd
             } else t
         }
-        if (moved) {
-            commitLocal(next)
-            refreshHistory()
-        }
+        if (moved) commitLocal(next)
     }
 
     fun toggleGroupCollapsed(group: String) {
@@ -389,6 +338,7 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         WidgetUpdater.refreshAll(appCtx)
     }
 
+    private val syncMutex = Mutex()
 
     private suspend fun drainQueue(url: String, token: String) {
         while (true) {
@@ -524,13 +474,10 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         pushOrQueue("saveTask", JSONObject().apply { put("task", updated.toJson()) })
         if (norm == TaskStatus.DONE.serverValue) {
             storage.setDoneAt(taskId, System.currentTimeMillis())
-            storage.recordTaskDone(taskId)
-            refreshHistory()
+            bumpCompletionHistory(1)
             triggerCelebrate()
         } else if (prev == TaskStatus.DONE.serverValue && norm != TaskStatus.ARCHIVE.serverValue) {
             storage.clearDoneAt(taskId)
-            storage.rollbackTaskDone(taskId)
-            refreshHistory()
         }
         if (showUndo) {
             val msg = when (norm) {
@@ -588,21 +535,18 @@ class TaskViewModel(application: Application) : AndroidViewModel(application) {
         val toggledSub = newSubs.find { it.id == subId }
         commitLocal(_tasks.value.map { if (it.id == taskId) updated else it })
         if (toggledSub != null) {
-            if (toggledSub.done) storage.recordSubtaskDone(subId) else storage.rollbackSubtaskDone(subId)
+            bumpCompletionHistory(if (toggledSub.done) 1 else -1)
         }
         if (newStatus != prevStatus) {
             if (newStatus == TaskStatus.DONE.serverValue) {
                 storage.setDoneAt(taskId, System.currentTimeMillis())
-                storage.recordTaskDone(taskId)
                 triggerCelebrate()
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedToDone)
             } else if (prevStatus == TaskStatus.DONE.serverValue && newStatus == TaskStatus.IN_PROGRESS.serverValue) {
                 storage.clearDoneAt(taskId)
-                storage.rollbackTaskDone(taskId)
                 _undoAction.value = UndoStatusAction(System.currentTimeMillis(), taskId, prevStatus, s().movedBack)
             }
         }
-        refreshHistory()
         if (toggledSub != null) {
             pushOrQueue("toggleSubtask", JSONObject().apply {
                 put("subtaskId", subId)

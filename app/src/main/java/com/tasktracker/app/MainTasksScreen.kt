@@ -37,9 +37,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -103,9 +100,7 @@ internal data class MainTasksActions(
     val onOpenStats: () -> Unit,
     val onOpenNew: (String?) -> Unit,
     val onOpenTask: (String) -> Unit,
-    val onOpenProject: (String) -> Unit,
-    val onUpdatePriority: (String, String) -> Unit,
-    val onUpdateProject: (String, String, ProjectStyle?) -> Unit,
+    val onOpenTaskPhoto: (String) -> Unit,
     val onToggleSub: (String, String, Boolean) -> Unit,
     val onAddSubtaskInline: (String, String) -> Unit,
     val onUpdateDue: (String, String) -> Unit,
@@ -127,7 +122,6 @@ internal fun MainTasksScreen(
     isSyncing: Boolean,
     isOffline: Boolean,
     groupBy: Boolean,
-    projectStyles: Map<String, ProjectStyle>,
     pal: KaizenPalette,
     s: KaizenStrings,
     actions: MainTasksActions
@@ -140,9 +134,7 @@ internal fun MainTasksScreen(
     val onOpenStats = actions.onOpenStats
     val onOpenNew = actions.onOpenNew
     val onOpenTask = actions.onOpenTask
-    val onOpenProject = actions.onOpenProject
-    val onUpdatePriority = actions.onUpdatePriority
-    val onUpdateProject = actions.onUpdateProject
+    val onOpenTaskPhoto = actions.onOpenTaskPhoto
     val onToggleSub = actions.onToggleSub
     val onAddSubtaskInline = actions.onAddSubtaskInline
     val onUpdateDue = actions.onUpdateDue
@@ -160,10 +152,6 @@ internal fun MainTasksScreen(
     var prevFilterForDone by remember { mutableStateOf(filter) }
     var quickDateTask by remember { mutableStateOf<TaskItem?>(null) }
     var quickLinksTask by remember { mutableStateOf<TaskItem?>(null) }
-    var quickPhotoTask by remember { mutableStateOf<TaskItem?>(null) }
-    var quickPrioTask by remember { mutableStateOf<TaskItem?>(null) }
-    var quickStatusTask by remember { mutableStateOf<TaskItem?>(null) }
-    var quickProjectTask by remember { mutableStateOf<TaskItem?>(null) }
     var dragVelX by remember { mutableStateOf(0f) }
     var groupDragVelX by remember { mutableStateOf(0f) }
     val ctxMain = LocalContext.current
@@ -413,10 +401,18 @@ internal fun MainTasksScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Kaizen", color = pal.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.2).sp)
-                                KaizenLogoMark(tint = pal.indigoLight, height = 18.dp, modifier = Modifier.padding(top = 1.dp))
+                        Image(
+                            painter = painterResource(id = R.drawable.kaizendo_logo),
+                            contentDescription = "KaizenDO",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        )
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Kaizen", color = pal.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("DO", color = pal.indigoLight, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Box(
@@ -437,6 +433,14 @@ internal fun MainTasksScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
 
+                        IconButton(onClick = onToggleGroupBy) {
+                            Icon(
+                                Icons.Rounded.FolderCopy,
+                                null,
+                                tint = if (groupBy) pal.indigoLight else pal.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         IconButton(onClick = onSync) {
                             Icon(
                                 Icons.Rounded.Refresh,
@@ -618,14 +622,9 @@ internal fun MainTasksScreen(
                     s = s,
                     onOpenNew = onOpenNew,
                     onOpenTask = onOpenTask,
-                    projectStyles = projectStyles,
-                    onOpenTaskPhoto = { quickPhotoTask = it },
+                    onOpenTaskPhoto = onOpenTaskPhoto,
                     onOpenTaskDate = { quickDateTask = it },
                     onOpenTaskLinks = { quickLinksTask = it },
-                    onOpenTaskProject = onOpenProject,
-                    onLongPressTaskProject = { quickProjectTask = it },
-                    onOpenTaskPriority = { quickPrioTask = it },
-                    onOpenTaskStatus = { quickStatusTask = it },
                     onToggleSub = { tid, sid -> onToggleSub(tid, sid, false) },
                     onAddSubtaskInline = onAddSubtaskInline,
                     onQuickToggleDone = onQuickToggleDone,
@@ -680,14 +679,9 @@ internal fun MainTasksScreen(
                         s = s,
                         onOpenNew = onOpenNew,
                         onOpenTask = onOpenTask,
-                        projectStyles = projectStyles,
-                        onOpenTaskPhoto = { quickPhotoTask = it },
+                        onOpenTaskPhoto = onOpenTaskPhoto,
                         onOpenTaskDate = { quickDateTask = it },
                         onOpenTaskLinks = { quickLinksTask = it },
-                        onOpenTaskProject = onOpenProject,
-                        onLongPressTaskProject = { quickProjectTask = it },
-                        onOpenTaskPriority = { quickPrioTask = it },
-                        onOpenTaskStatus = { quickStatusTask = it },
                         onToggleSub = { tid, sid ->
                             val isDoneTab = tabOrder[pageIdx] == "done"
                             if (isDoneTab) heldDoneTaskIds[tid] = true
@@ -846,59 +840,6 @@ internal fun MainTasksScreen(
             )
         }
 
-        // Standalone Photo Lightbox (keeps user on main screen)
-        quickPhotoTask?.let { pt ->
-            StandaloneLightboxDialog(
-                images = pt.images,
-                onDismiss = { quickPhotoTask = null }
-            )
-        }
-
-        // Quick Priority Picker
-        quickPrioTask?.let { pt ->
-            QuickPriorityDialog(
-                current = pt.priority,
-                pal = pal,
-                s = s,
-                onDismiss = { quickPrioTask = null },
-                onSelect = { pr ->
-                    onUpdatePriority(pt.id, pr)
-                    quickPrioTask = null
-                }
-            )
-        }
-
-        // Quick Status Picker
-        quickStatusTask?.let { st ->
-            QuickStatusDialog(
-                current = st.status,
-                pal = pal,
-                s = s,
-                onDismiss = { quickStatusTask = null },
-                onSelect = { ns ->
-                    onDropToStatus(st.id, ns)
-                    quickStatusTask = null
-                }
-            )
-        }
-
-        // Quick Project Picker (long-press on project badge)
-        quickProjectTask?.let { pt ->
-            val allProjs = (tasks.map { it.project } + projectStyles.keys).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-            ProjectPickerDialog(
-                currentProject = pt.project,
-                existingProjects = allProjs,
-                projectStyles = projectStyles,
-                pal = pal,
-                s = s,
-                onDismiss = { quickProjectTask = null },
-                onSelect = { np, cst ->
-                    onUpdateProject(pt.id, np, cst)
-                    quickProjectTask = null
-                }
-            )
-        }
-
         // Floating Action Button (hidden inside Archive)
         AnimatedVisibility(
             visible = !isArchive,
@@ -933,15 +874,10 @@ private fun TaskFilterPage(
     pal: KaizenPalette,
     s: KaizenStrings,
     onOpenNew: (String?) -> Unit,
-    projectStyles: Map<String, ProjectStyle>,
     onOpenTask: (String) -> Unit,
-    onOpenTaskPhoto: (TaskItem) -> Unit,
+    onOpenTaskPhoto: (String) -> Unit,
     onOpenTaskDate: (TaskItem) -> Unit,
     onOpenTaskLinks: (TaskItem) -> Unit,
-    onOpenTaskProject: (String) -> Unit,
-    onLongPressTaskProject: (TaskItem) -> Unit,
-    onOpenTaskPriority: (TaskItem) -> Unit,
-    onOpenTaskStatus: (TaskItem) -> Unit,
     onToggleSub: (String, String) -> Unit,
     onAddSubtaskInline: (String, String) -> Unit,
     onQuickToggleDone: (TaskItem) -> Unit,
@@ -1084,7 +1020,7 @@ private fun TaskFilterPage(
                             .animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val topGrpGap by animateDpAsState(if (insertGrpBefore) 14.dp else 0.dp, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow), label = "grpTopGap")
+                        val topGrpGap by animateDpAsState(if (insertGrpBefore) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "grpTopGap")
                         if (topGrpGap > 0.dp) {
                             Box(Modifier.fillMaxWidth().height(topGrpGap), contentAlignment = Alignment.Center) {
                                 Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
@@ -1137,14 +1073,14 @@ private fun TaskFilterPage(
                                 Box(
                                     Modifier
                                         .clip(CircleShape)
-                                        .background(pal.indigo.copy(alpha = 0.16f))
-                                        .border(1.dp, pal.indigoLight.copy(alpha = 0.40f), CircleShape)
-                                        .padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                        .background(pal.border.copy(alpha = 0.6f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
                                 ) {
-                                    Text("${groupTasks.size}", color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("${groupTasks.size}", color = pal.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("$gDone/$gTot", color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 if (filterId != "archive") {
                                     Box(
                                         modifier = Modifier
@@ -1185,7 +1121,7 @@ private fun TaskFilterPage(
                                                 .fillMaxWidth()
                                                 .onGloballyPositioned { coords -> onTaskBounds(t.id, coords.boundsInRoot()) }
                                         ) {
-                                            val topGap by animateDpAsState(if (insertBeforeHere) 14.dp else 0.dp, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow), label = "tTopGap")
+                                            val topGap by animateDpAsState(if (insertBeforeHere) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "tTopGap")
                                             if (topGap > 0.dp) {
                                                 Box(Modifier.fillMaxWidth().height(topGap), contentAlignment = Alignment.Center) {
                                                     Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
@@ -1197,14 +1133,9 @@ private fun TaskFilterPage(
                                                 pal = pal,
                                                 s = s,
                                                 onOpen = { onOpenTask(t.id) },
-                                                projectStyle = projectStyles[t.project],
-                                                onOpenPhoto = { onOpenTaskPhoto(t) },
+                                                onOpenPhoto = { onOpenTaskPhoto(t.id) },
                                                 onOpenDate = { onOpenTaskDate(t) },
                                                 onOpenLinks = { onOpenTaskLinks(t) },
-                                                onOpenProject = { onOpenTaskProject(t.project) },
-                                                onLongPressProject = { onLongPressTaskProject(t) },
-                                                onOpenPriority = { onOpenTaskPriority(t) },
-                                                onOpenStatus = { onOpenTaskStatus(t) },
                                                 onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                                                 onToggleSub = { sid -> onToggleSub(t.id, sid) },
                                                 onAddSubInline = { txt -> onAddSubtaskInline(t.id, txt) },
@@ -1215,7 +1146,7 @@ private fun TaskFilterPage(
                                                 onDragEnd = onDragEnd,
                                                 onDragCancel = onDragCancel
                                             )
-                                            val botGap by animateDpAsState(if (insertAfterHere) 14.dp else 0.dp, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow), label = "tBotGap")
+                                            val botGap by animateDpAsState(if (insertAfterHere) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "tBotGap")
                                             if (botGap > 0.dp) {
                                                 Box(Modifier.fillMaxWidth().height(botGap), contentAlignment = Alignment.Center) {
                                                     Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
@@ -1226,7 +1157,7 @@ private fun TaskFilterPage(
                                 }
                             }
                         }
-                        val botGrpGap by animateDpAsState(if (insertGrpAfter) 14.dp else 0.dp, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow), label = "grpBotGap")
+                        val botGrpGap by animateDpAsState(if (insertGrpAfter) 14.dp else 0.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "grpBotGap")
                         if (botGrpGap > 0.dp) {
                             Box(Modifier.fillMaxWidth().height(botGrpGap), contentAlignment = Alignment.Center) {
                                 Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(pal.indigoLight))
@@ -1243,14 +1174,9 @@ private fun TaskFilterPage(
                     pal = pal,
                     s = s,
                     onOpen = { onOpenTask(t.id) },
-                    projectStyle = projectStyles[t.project],
-                    onOpenPhoto = { onOpenTaskPhoto(t) },
+                    onOpenPhoto = { onOpenTaskPhoto(t.id) },
                     onOpenDate = { onOpenTaskDate(t) },
                     onOpenLinks = { onOpenTaskLinks(t) },
-                    onOpenProject = { onOpenTaskProject(t.project) },
-                    onLongPressProject = { onLongPressTaskProject(t) },
-                    onOpenPriority = { onOpenTaskPriority(t) },
-                    onOpenStatus = { onOpenTaskStatus(t) },
                     onToggleExpand = { expandedTaskIds[t.id] = !(expandedTaskIds[t.id] ?: false) },
                     onToggleSub = { sid -> onToggleSub(t.id, sid) },
                     onAddSubInline = { txt -> onAddSubtaskInline(t.id, txt) },
@@ -1281,23 +1207,16 @@ private fun dueBadgeInfo(due: String, isDone: Boolean, s: KaizenStrings): Pair<S
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TaskCardItem(
+private fun TaskCardItem(
     task: TaskItem,
     expanded: Boolean,
     pal: KaizenPalette,
     s: KaizenStrings,
     onOpen: () -> Unit,
-    projectStyle: ProjectStyle? = null,
-    showGroupChip: Boolean = false,
     onOpenPhoto: () -> Unit = {},
     onOpenDate: () -> Unit = {},
     onOpenLinks: () -> Unit = {},
-    onOpenProject: () -> Unit = {},
-    onLongPressProject: () -> Unit = {},
-    onOpenPriority: () -> Unit = {},
-    onOpenStatus: () -> Unit = {},
     onToggleExpand: () -> Unit,
     onToggleSub: (String) -> Unit,
     onAddSubInline: (String) -> Unit = {},
@@ -1363,54 +1282,23 @@ internal fun TaskCardItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            val projAccent = parseHexColor(projectStyle?.colorHex ?: "#818CF8", pal.indigoLight)
-            val projIcon = projectStyle?.iconKey ?: "target"
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(projAccent.copy(alpha = 0.12f))
-                        .border(1.dp, projAccent.copy(alpha = 0.30f), RoundedCornerShape(7.dp))
-                        .combinedClickable(
-                            onClick = { onOpenProject() },
-                            onLongClick = { onLongPressProject() }
-                        )
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ProjectVectorIcon(iconKey = projIcon, tint = projAccent, size = 11.dp)
-                    Text(task.project, color = projAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                }
+                Text(task.project, color = pal.indigoLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(prioColor.copy(alpha = 0.16f))
-                        .border(1.dp, prioColor.copy(alpha = 0.32f), RoundedCornerShape(7.dp))
-                        .clickable { onOpenPriority() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(task.priority, color = prioColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(pal.border.copy(alpha = 0.55f))
-                        .clickable { onOpenStatus() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(task.status, color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-                }
-                if (showGroupChip && task.group.isNotBlank()) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(pal.bg.copy(alpha = 0.65f))
-                            .border(1.dp, pal.border.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                    ) {
-                        Text(task.group, color = pal.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.Medium)
-                    }
                 }
             }
             Text(
@@ -1594,12 +1482,9 @@ internal fun TaskCardItem(
                 }
                 if (task.status != TaskStatus.ARCHIVE.serverValue) {
                     var quickSubText by remember(task.id) { mutableStateOf("") }
-                    val quickBringIntoView = remember(task.id) { BringIntoViewRequester() }
-                    val quickScope = rememberCoroutineScope()
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .bringIntoViewRequester(quickBringIntoView)
                             .padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1629,10 +1514,6 @@ internal fun TaskCardItem(
                                     if (quickSubText.isNotBlank()) {
                                         onAddSubInline(quickSubText)
                                         quickSubText = ""
-                                        quickScope.launch {
-                                            delay(90)
-                                            quickBringIntoView.bringIntoView()
-                                        }
                                     }
                                 }),
                                 modifier = Modifier.fillMaxWidth()
@@ -1647,10 +1528,6 @@ internal fun TaskCardItem(
                                     if (quickSubText.isNotBlank()) {
                                         onAddSubInline(quickSubText)
                                         quickSubText = ""
-                                        quickScope.launch {
-                                            delay(90)
-                                            quickBringIntoView.bringIntoView()
-                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -1873,7 +1750,7 @@ private fun KaizenHeroProgressCard(
 }
 
 @Composable
-internal fun QuickLinksPopupDialog(
+private fun QuickLinksPopupDialog(
     task: TaskItem,
     pal: KaizenPalette,
     s: KaizenStrings,

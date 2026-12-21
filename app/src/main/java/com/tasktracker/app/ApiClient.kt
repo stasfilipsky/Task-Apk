@@ -15,7 +15,7 @@ object ApiClient {
                 put("token", token)
             }
             val url = URL(apiUrl)
-            val conn = (url.openConnection() as? HttpURLConnection ?: throw java.io.IOException("Invalid HTTP URL")).apply {
+            val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = true
                 doOutput = true

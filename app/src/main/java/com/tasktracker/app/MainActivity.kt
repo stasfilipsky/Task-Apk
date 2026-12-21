@@ -253,14 +253,11 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     val celebrateEvent by vm.celebrateEvent.collectAsState()
     val completionHistory by vm.completionHistory.collectAsState()
     val autoArchiveDays by vm.autoArchiveDays.collectAsState()
-    val openProjectName by vm.openProjectName.collectAsState()
-    val focusMode by vm.focusMode.collectAsState()
-    val projectStyles by vm.projectStyles.collectAsState()
 
     val pal = kaizenPalette(darkMode)
     val s = KaizenStrings(lang)
 
-    var showSplash by remember { mutableStateOf(!vm.hasShownSplash) }
+    var showSplash by remember { mutableStateOf(true) }
     var showNewDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var deleteConfirmTask by remember { mutableStateOf<TaskItem?>(null) }
@@ -279,11 +276,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
     }
 
     LaunchedEffect(Unit) {
-        if (!vm.hasShownSplash) {
-            delay(1750)
-            vm.hasShownSplash = true
-            showSplash = false
-        }
+        delay(1750)
+        showSplash = false
     }
 
     LaunchedEffect(toast?.first) {
@@ -314,10 +308,8 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
             deleteConfirmTask != null -> deleteConfirmTask = null
             showSettingsDialog -> showSettingsDialog = false
             showNewDialog -> { showNewDialog = false; newTaskPrefillGroup = null }
-            openTaskId != null -> { openLightboxIdx = -1; vm.openTask(null) }
-            openProjectName != null -> vm.openProject(null)
-            focusMode != null -> vm.openFocus(null)
             statsOpen -> vm.openStats(false)
+            openTaskId != null -> { openLightboxIdx = -1; vm.openTask(null) }
             filter == "archive" -> vm.setFilter(vm.storage.lastFilter)
             else -> {
                 val now = System.currentTimeMillis()
@@ -349,14 +341,9 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
         val openTask = remember(tasks, openTaskId) {
             tasks.find { it.id == openTaskId }
         }
-        val allExistingProjects = remember(tasks, projectStyles) {
-            (tasks.map { it.project } + projectStyles.keys).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-        }
         val screenKey = when {
-            openTask != null -> "detail:${openTask.id}"
-            openProjectName != null -> "project:${openProjectName}"
-            focusMode != null -> "focus:${focusMode}"
             statsOpen -> "stats"
+            openTask != null -> "detail:${openTask.id}"
             else -> "main"
         }
 
@@ -375,86 +362,6 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
             label = "screen_transition"
         ) { key ->
             when {
-                key.startsWith("project:") && openProjectName != null -> {
-                    val pName = openProjectName ?: ""
-                    ProjectDetailScreen(
-                        projectName = pName,
-                        tasks = tasks,
-                        projectStyles = projectStyles,
-                        existingProjects = allExistingProjects,
-                        pal = pal,
-                        s = s,
-                        onBack = { vm.openProject(null) },
-                        onSaveStyle = { nm, st -> vm.saveProjectStyle(nm, st) },
-                        onOpenNewForProject = { _ ->
-                            newTaskPrefillGroup = null
-                            showNewDialog = true
-                        },
-                        onOpenTask = { tid -> openLightboxIdx = -1; vm.openTask(tid) },
-                        onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) },
-                        onAddSubInline = { tid, txt -> vm.addSubtask(tid, txt) },
-                        onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },
-                        onUpdatePriority = { tid, pr -> vm.updateTaskPriority(tid, pr) },
-                        onUpdateStatus = { tid, ns ->
-                            val t = tasks.find { it.id == tid }
-                            if (t != null && ns == TaskStatus.DONE.serverValue && t.subtasks.isEmpty() && t.status != TaskStatus.DONE.serverValue) {
-                                completeConfirmTask = t
-                            } else {
-                                vm.moveTaskToStatus(tid, ns, showUndo = true)
-                            }
-                        },
-                        onUpdateProject = { tid, np, cst -> vm.updateTaskProject(tid, np, cst) },
-                        onQuickToggleDone = { t ->
-                            if (t.status == TaskStatus.DONE.serverValue) {
-                                vm.moveTaskToStatus(t.id, TaskStatus.IN_PROGRESS.serverValue, showUndo = true)
-                            } else if (t.subtasks.isEmpty()) {
-                                completeConfirmTask = t
-                            } else if (t.hasIncompleteSubtasks()) {
-                                vm.showToast(s.doneGuardMsg)
-                            } else {
-                                vm.moveTaskToStatus(t.id, TaskStatus.DONE.serverValue, showUndo = true)
-                            }
-                        }
-                    )
-                }
-                key.startsWith("focus:") && focusMode != null -> {
-                    val fMode = focusMode ?: "today"
-                    FocusTasksScreen(
-                        mode = fMode,
-                        tasks = tasks,
-                        projectStyles = projectStyles,
-                        existingProjects = allExistingProjects,
-                        pal = pal,
-                        s = s,
-                        onBack = { vm.openFocus(null) },
-                        onOpenTask = { tid -> openLightboxIdx = -1; vm.openTask(tid) },
-                        onOpenProject = { pn -> vm.openProject(pn) },
-                        onToggleSub = { tid, sid -> vm.toggleSubtask(tid, sid) },
-                        onAddSubInline = { tid, txt -> vm.addSubtask(tid, txt) },
-                        onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },
-                        onUpdatePriority = { tid, pr -> vm.updateTaskPriority(tid, pr) },
-                        onUpdateStatus = { tid, ns ->
-                            val t = tasks.find { it.id == tid }
-                            if (t != null && ns == TaskStatus.DONE.serverValue && t.subtasks.isEmpty() && t.status != TaskStatus.DONE.serverValue) {
-                                completeConfirmTask = t
-                            } else {
-                                vm.moveTaskToStatus(tid, ns, showUndo = true)
-                            }
-                        },
-                        onUpdateProject = { tid, np, cst -> vm.updateTaskProject(tid, np, cst) },
-                        onQuickToggleDone = { t ->
-                            if (t.status == TaskStatus.DONE.serverValue) {
-                                vm.moveTaskToStatus(t.id, TaskStatus.IN_PROGRESS.serverValue, showUndo = true)
-                            } else if (t.subtasks.isEmpty()) {
-                                completeConfirmTask = t
-                            } else if (t.hasIncompleteSubtasks()) {
-                                vm.showToast(s.doneGuardMsg)
-                            } else {
-                                vm.moveTaskToStatus(t.id, TaskStatus.DONE.serverValue, showUndo = true)
-                            }
-                        }
-                    )
-                }
                 key == "stats" -> {
                     ProgressStatsScreen(
                         tasks = tasks,
@@ -464,7 +371,6 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         pal = pal,
                         s = s,
                         onBack = { vm.openStats(false) },
-                        onOpenFocus = { mode -> vm.openFocus(mode) },
                         onSetAutoArchiveDays = { vm.setAutoArchiveDays(it) },
                         onArchiveAllDone = { vm.archiveAllDone() },
                         onOpenTask = { tid -> openLightboxIdx = -1; vm.openTask(tid) },
@@ -493,10 +399,7 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         onDeleteImage = { idx -> vm.deleteImage(openTask.id, idx) },
                         onAutoSaveDescription = { desc -> vm.updateDescription(openTask.id, desc) },
                         onShowToast = { msg -> vm.showToast(msg) },
-                        initialLightboxIdx = openLightboxIdx,
-                        existingProjects = allExistingProjects,
-                        projectStyles = projectStyles,
-                        onSaveProjectStyle = { nm, st -> vm.saveProjectStyle(nm, st) }
+                        initialLightboxIdx = openLightboxIdx
                     )
                 }
                 else -> {
@@ -507,14 +410,13 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                         filter = filter,
                         isSyncing = isSyncing,
                         isOffline = isOffline,
-                        groupBy = true,
-                        projectStyles = projectStyles,
+                        groupBy = groupBy,
                         pal = pal,
                         s = s,
                         actions = MainTasksActions(
                             onToggleGroupCollapsed = { g -> vm.toggleGroupCollapsed(g) },
                             onFilterChange = { vm.setFilter(it) },
-                            onToggleGroupBy = { },
+                            onToggleGroupBy = { vm.toggleGroupBy() },
                             onSync = { vm.sync() },
                             onOpenSettings = { showSettingsDialog = true },
                             onOpenStats = { vm.openStats(true) },
@@ -523,9 +425,7 @@ private fun KaizenRoot(vm: TaskViewModel, openNewFlag: MutableState<Boolean>) {
                                 showNewDialog = true
                             },
                             onOpenTask = { openLightboxIdx = -1; vm.openTask(it) },
-                            onOpenProject = { pn -> vm.openProject(pn) },
-                            onUpdatePriority = { tid, pr -> vm.updateTaskPriority(tid, pr) },
-                            onUpdateProject = { tid, np, cst -> vm.updateTaskProject(tid, np, cst) },
+                            onOpenTaskPhoto = { tid -> openLightboxIdx = 0; vm.openTask(tid) },
                             onToggleSub = { tid, sid, deferMove -> vm.toggleSubtask(tid, sid, deferStatusMove = deferMove) },
                             onAddSubtaskInline = { tid, txt -> vm.addSubtask(tid, txt) },
                             onUpdateDue = { tid, due -> vm.updateTaskDue(tid, due) },

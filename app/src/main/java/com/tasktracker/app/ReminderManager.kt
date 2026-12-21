@@ -30,7 +30,7 @@ object ReminderManager {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val s = KaizenStrings(StorageManager(context).lang)
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 s.reminderChannelName,
@@ -108,7 +108,7 @@ object ReminderManager {
         remindAt: String = ""
     ) {
         ensureChannel(context)
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SHOW
             putExtra(EXTRA_TASK_ID, taskId)
@@ -136,7 +136,7 @@ object ReminderManager {
     }
 
     private fun cancelAlarmOnly(context: Context, taskId: String) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SHOW
         }
